@@ -462,3 +462,62 @@ func TestSoDNormalizerMultiIntentFailClosed(t *testing.T) {
 		})
 	}
 }
+
+// TestClipPreviewRunes 钉住按 rune 截断的纯函数（v0.15.95 CJK panic 回归）。
+func TestClipPreviewRunes(t *testing.T) {
+	cjk := strings.Repeat("意", 160) // 160 rune × 3 字节 = 480 字节，旧守卫必 panic
+	if len(cjk) <= 200 {
+		t.Fatalf("前置条件不成立：160 CJK 应超 200 字节，实际 %d", len(cjk))
+	}
+	t.Run("160 CJK rune（480 字节）不截断不 panic", func(t *testing.T) {
+		got := clipPreviewRunes(cjk, 200)
+		if got != cjk || len([]rune(got)) != 160 {
+			t.Fatalf("未超 200 rune 应原样返回：runes=%d", len([]rune(got)))
+		}
+	})
+	t.Run("70 CJK rune 原样返回", func(t *testing.T) {
+		s := strings.Repeat("図", 70)
+		if got := clipPreviewRunes(s, 200); got != s {
+			t.Fatal("70 rune 不应截断")
+		}
+	})
+	t.Run("超 200 rune 截断到恰好 200", func(t *testing.T) {
+		s := strings.Repeat("語", 250)
+		got := clipPreviewRunes(s, 200)
+		if n := len([]rune(got)); n != 200 {
+			t.Fatalf("截断后 rune 数 = %d，期望 200", n)
+		}
+	})
+	t.Run("ASCII 300 字符按字符截断", func(t *testing.T) {
+		s := strings.Repeat("a", 300)
+		got := clipPreviewRunes(s, 200)
+		if len(got) != 200 || got != strings.Repeat("a", 200) {
+			t.Fatalf("ASCII 截断异常：len=%d", len(got))
+		}
+	})
+	t.Run("混合中英文按 rune 计数", func(t *testing.T) {
+		s := "abc中文" + strings.Repeat("x", 198) // 5 + 198 = 203 runes
+		got := clipPreviewRunes(s, 200)
+		if n := len([]rune(got)); n != 200 {
+			t.Fatalf("混合串截断后 rune 数 = %d，期望 200", n)
+		}
+	})
+}
+
+// TestSoDNormalizerCJKFailureNoPanic 端到端回归：规整器失败采样（logFailSample）
+// 收到 160 rune/480 字节的 CJK 纯文本响应时，旧的字节门槛+rune 切片会
+// slice-bounds panic；修复后应平稳返回 ErrNormalizerMalformed。
+func TestSoDNormalizerCJKFailureNoPanic(t *testing.T) {
+	cjk := strings.Repeat("危", 160)
+	p := &fakeProvider{events: []llm.StreamEvent{
+		{Type: llm.SETextDelta, Text: cjk},
+		{Type: llm.SEMessageStop},
+	}}
+	n := newTestNormalizer(t, p)
+	_, err := n.Normalize(context.Background(), NormalizeInput{
+		ToolName: "Bash", RawPayload: []byte(`{}`),
+	})
+	if !errors.Is(err, ErrNormalizerMalformed) {
+		t.Fatalf("期望 ErrNormalizerMalformed 且无 panic，实际 err=%v", err)
+	}
+}

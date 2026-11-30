@@ -621,6 +621,10 @@ type LLMProfileDTO struct {
 	Model           string  `json:"model"`
 	Models          []string `json:"models,omitempty"` // E1 多模型：可用模型列表（含默认）
 	APIKeyHint      string  `json:"api_key_hint,omitempty"`
+	// APIKeySet 只暴露「该 profile 是否存有可用密钥」的布尔事实，绝不回传密钥
+	// 本身（密钥不序列化，见 db.LLMProfile 的 json:"-"）。角色策略页据此区分
+	// 「无密钥=真不可用」与「pool_exclude=仅不参与轮询、仍可显式绑定」。
+	APIKeySet       bool   `json:"api_key_set"`
 	RatePerSecond   float64 `json:"rate_per_second"`
 	RatePerMinute   float64 `json:"rate_per_minute"`
 	ContextWindowK  int     `json:"context_window_k"`
@@ -657,6 +661,9 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		Model:            p.Model,
 		Models:           p.Models,
 		APIKeyHint:       p.APIKeyHint,
+		// 密文存在即有密钥；hint 兜底覆盖无主密钥的明文部署（那种部署 key 落在
+		// api_key 明文列，密文列为空但 hint 已生成）。只输出布尔，不含任何密钥。
+		APIKeySet:        p.APIKeyCipher != "" || p.APIKeyHint != "",
 		RatePerSecond:    p.RatePerSecond,
 		RatePerMinute:    p.RatePerMinute,
 		ContextWindowK:   p.ContextWindowK,

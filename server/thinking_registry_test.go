@@ -62,3 +62,46 @@ func TestValidThinkingEffort(t *testing.T) {
 		}
 	}
 }
+
+// TestQwen38SpecificEntryBeatsGenericQwen 线上 400 实锤：qwen3.8 模型组是
+// effort 形态、词表 xhigh/medium/low，必须在通用 qwen（百炼 switch 形态）
+// 之前命中（注册表首匹配即返回）。两个线上模型名（含大写 Q）都要覆盖。
+func TestQwen38SpecificEntryBeatsGenericQwen(t *testing.T) {
+	for _, model := range []string{"qwen3.8-flash-next", "Qwen3.8-27B", "qwen3.8"} {
+		c := lookupThinkingCapability("openai", model)
+		if c.Shape != shapeEffort || !c.Known {
+			t.Fatalf("%s 应命中 qwen3.8 专属 effort 条目，实际 shape=%s known=%v", model, c.Shape, c.Known)
+		}
+		if c.Default != "xhigh" || len(c.Levels) != 3 ||
+			c.Levels[0] != "xhigh" || c.Levels[1] != "medium" || c.Levels[2] != "low" {
+			t.Fatalf("%s 档位面应为 [xhigh,medium,low]/default xhigh，实际 %+v", model, c)
+		}
+	}
+	// 通用百炼 qwen 仍是 switch 形态（专属条目不得污染通用条目）。
+	c := lookupThinkingCapability("openai", "qwen-max-latest")
+	if c.Shape != shapeSwitch || !c.Known {
+		t.Fatalf("通用 qwen 应仍是 switch/known：%+v", c)
+	}
+}
+
+// TestReasoningCapabilityForModel 注册表 → agent 边界能力的翻译契约：
+// effort 条目带词表；switch 条目只置 SwitchShape；未收录给零值（agent 透传）。
+func TestReasoningCapabilityForModel(t *testing.T) {
+	// qwen3.8：effort 词表 + 默认档。
+	ec := ReasoningCapabilityForModel("openai", "qwen3.8-flash-next")
+	if ec.SwitchShape || len(ec.EffortLevels) != 3 || ec.Default != "xhigh" {
+		t.Fatalf("qwen3.8 能力翻译错误：%+v", ec)
+	}
+	// glm / deepseek（含 deepseek-flash）：switch 形态，无词表。
+	for _, model := range []string{"glm-4.6", "deepseek-flash", "deepseek-v4"} {
+		sc := ReasoningCapabilityForModel("openai", model)
+		if !sc.SwitchShape || len(sc.EffortLevels) != 0 {
+			t.Fatalf("%s 应翻译为纯 switch 能力，实际 %+v", model, sc)
+		}
+	}
+	// 未收录模型：零值 ⇒ agent 侧原样透传、不做归一。
+	uc := ReasoningCapabilityForModel("openai", "totally-new-model-xyz")
+	if uc.SwitchShape || len(uc.EffortLevels) != 0 || uc.Default != "" {
+		t.Fatalf("未收录模型应给零值能力，实际 %+v", uc)
+	}
+}

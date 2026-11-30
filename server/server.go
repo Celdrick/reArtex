@@ -396,6 +396,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[engine] LLM configured from DB: %s / %s", cfg.Provider(), cfg.Model)
 		}
 	} else if cfg, ok := agent.FromEnv(); ok {
+		// env 装配的 provider 与 DB 装配同口径：按模型名注入注册表 effort 能力。
+		cfg.ReasoningCap = ReasoningCapabilityForModel(cfg.Provider(), cfg.Model)
 		if err := s.applyLLM(cfg); err != nil {
 			log.Printf("[engine] env provider init failed — engine idle: %v", err)
 		} else {
@@ -503,6 +505,9 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	s.applyProfileRetry(&cfg, p)
 	s.applyCacheMessages(&cfg)
+	// 模型 effort 能力（注册表）注入 provider 边界归一：qwen3.8 这类窄词表
+	// 模型在出站时把 high/max 就近映射到 xhigh，switch 形态模型丢弃 effort。
+	cfg.ReasoningCap = ReasoningCapabilityForModel(cfg.Provider(), cfg.Model)
 	if cfg.APIKey == "" {
 		return cfg, false
 	}
@@ -717,6 +722,8 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	s.applyProfileRetry(&cfg, p)
 	s.applyCacheMessages(&cfg)
+	// 同 loadLLMConfig：每个 profile 按自身模型的注册表能力在 provider 边界归一。
+	cfg.ReasoningCap = ReasoningCapabilityForModel(cfg.Provider(), cfg.Model)
 	if cfg.APIKey == "" {
 		return cfg, false
 	}
@@ -864,6 +871,9 @@ func (s *Server) providerForProfileModelRaw(id int64, model string) (llm.Provide
 			log.Printf("[engine] profile %d 没有模型 %q（可用 %v），回退默认模型", id, model, cfg.Models)
 		}
 	}
+	// 能力按【最终生效的模型变体】计算（loadProfileConfig 给的是默认模型的，
+	// E1 变体覆盖后必须重算，否则窄词表变体会漏归一）。
+	cfg.ReasoningCap = ReasoningCapabilityForModel(cfg.Provider(), cfg.Model)
 	// E1：共享限流器注入（同 profile 的所有模型变体共用）。
 	cfg.SharedRateLimit = s.sharedRateLimitFor(id, cfg)
 	prov, err := cfg.NewProvider()
@@ -934,6 +944,9 @@ func (s *Server) providerForProfileBareURL(id int64, baseURL string) (llm.Provid
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	s.applyProfileRetry(&cfg, p)
 	s.applyCacheMessages(&cfg)
+	// Pool 成员/端点候选的裸构建与主构建同源，能力注入不能漏（故障转移到
+	// 该成员时同样要在 provider 边界归一）。
+	cfg.ReasoningCap = ReasoningCapabilityForModel(cfg.Provider(), cfg.Model)
 	if cfg.APIKey == "" {
 		return nil, agent.Config{}, false
 	}
@@ -1860,6 +1873,8 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.ContextWindowK = k
 	}
+	// 新 UI 走 pgSaveProfile；这是旧版保存接口的 provider 校验/应用同口径注入。
+	cfg.ReasoningCap = ReasoningCapabilityForModel(cfg.Provider(), cfg.Model)
 	if cfg.APIKey == "" {
 		s.cfgMu.Lock()
 		cfg.APIKey = s.llmCfg.APIKey // keep existing key if not re-entered
@@ -1952,6 +1967,11 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// 见 TestConnection)。opencode zen 等强制要求 x-opencode-session 的端点，缺了它
 	// 直接 400，必须在测试路径上也带上，否则"对话通、测试 400"。
 	cfg.SessionHeaderKey = req.SessionHeaderKey
+	// 与生产同一条 provider 边界归一：测试请求里的 reasoning_effort 也按目标
+	// 模型能力映射（qwen3.8 发 high 会在这被归一成 xhigh），这样「测试通过」
+	// 才等于「跑任务不会 400」。注意 thinking-probe 不走这里——它要实测每个
+	// 候选档的原始接受度，候选集本身就来自注册表、不含不支持的档。
+	cfg.ReasoningCap = ReasoningCapabilityForModel(cfg.Provider(), cfg.Model)
 	// API Key 解析优先级：表单输入 > 指定 profile 存的 key > 全局配置的 key。
 	// 已存 profile 的 key 不回传浏览器，所以测试已存配置时表单为空，需从 DB 取。
 	if req.ProfileID != nil {

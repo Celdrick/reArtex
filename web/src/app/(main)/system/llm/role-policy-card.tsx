@@ -2,12 +2,14 @@
 
 // P2 分层经济：每角色模型策略编辑卡（settings `llm.role_policy`）。
 // 决策槽位（planner/mainagent）结构性禁止 backup——后端写入闸校验，前端同步提示；
-// worker 可带 backup（额度耗尽自动轮换）。候选 profile 须已配 key 且非 pool_exclude。
+// worker 可带 backup（额度耗尽自动轮换）。候选 profile 须已配密钥（api_key_set，
+// 旧后端缺字段时 fail-open）；pool_exclude 只是不参与故障转移轮询，仍可被显式绑定。
 
 import * as React from "react";
 
 import { toast } from "sonner";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -92,7 +94,12 @@ export function RolePolicyCard({ profiles, onSaved }: { profiles: LLMProfile[]; 
     }
   }
 
-  const usable = profiles.filter((p) => !p.pool_exclude);
+  // 可用性只取决于「有没有密钥」：pool_exclude 是故障转移轮询的成员资格，不是
+  // 不可用——这类 profile 仍可被角色/任务显式绑定。旧后端不下发 api_key_set
+  // 时 fail-open（?? true），避免老接口把全部 profile 误判为不可用。
+  const usable = profiles.filter((p) => p.api_key_set ?? true);
+  // 真不可用的只有「无密钥」一类（与 usable 互补，同样 fail-open）。
+  const keyless = profiles.filter((p) => !(p.api_key_set ?? true));
   if (!loaded) return null;
 
   return (
@@ -132,9 +139,27 @@ export function RolePolicyCard({ profiles, onSaved }: { profiles: LLMProfile[]; 
             )}
           </div>
         ))}
-        <p className="text-muted-foreground text-xs">
-          可用 profile：{usable.map((p) => `${p.id}=${p.name}`).join(" · ") || "无"}
-        </p>
+        <div className="text-muted-foreground text-xs">
+          <p>
+            可用 profile（按是否已配密钥判定；pool_exclude 仅表示不参与故障转移轮询， 仍可在上方按 id 显式绑定）：
+            {usable.length === 0 ? "无" : ""}
+          </p>
+          {usable.length > 0 && (
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+              {usable.map((p) => (
+                <span key={p.id} className="inline-flex items-center gap-1">
+                  <span>
+                    {p.id}={p.name}
+                  </span>
+                  {p.pool_exclude && <Badge variant="outline">不参与轮询（可显式绑定）</Badge>}
+                </span>
+              ))}
+            </div>
+          )}
+          {keyless.length > 0 && (
+            <p className="mt-1">无密钥、不可绑定：{keyless.map((p) => `${p.id}=${p.name}`).join(" · ")}</p>
+          )}
+        </div>
         <div className="flex justify-end">
           <Button onClick={() => void save()} disabled={saving}>
             保存角色策略

@@ -93,6 +93,16 @@ var thinkingRegistry = []effortCap{
 		note: "DeepSeek：thinking 参数开关（不再靠换模型 id）。",
 	},
 	{
+		// 2026-11-29 线上实测（vLLM/LiteLLM 模型组 qwen3.8-flash-next，
+		// /api/llm/test 矩阵）：只认 xhigh（默认）/medium/low，发 high 直接
+		// HTTP 400「Unexpected reasoning effort high. Supported types are
+		// xhigh (default), medium, and low.」。Qwen3.8-27B 同属该 vLLM 组，
+		// 词表相同。必须排在下面的通用 qwen（百炼 switch 形态）之前——注册表
+		// 首个命中即返回，否则 qwen3.8 会被误判成 switch 而丢掉 effort。
+		prefix: "qwen3.8", levels: []string{"xhigh", "medium", "low"}, def: "xhigh",
+		note: "vLLM/LiteLLM qwen3.8 模型组（flash-next / 27B）实测档位面：xhigh（默认）/medium/low；发 high/max 会被网关 400 拒绝，provider 层按强度就近归一（high/max→xhigh）。",
+	},
+	{
 		prefix: "qwen", levels: []string{"enabled", "disabled"},
 		note: "Qwen（百炼）原生是 enable_thinking + thinking_budget 连续预算；当前管道经 thinking.type 映射仅 开/关，预算暂不支持。",
 	},
@@ -154,6 +164,28 @@ func lowerTrim(s string) string {
 		out = append(out, c)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// ReasoningCapabilityForModel 把服务端模型注册表的查询结果翻译成 agent 侧
+// 导出的 provider 边界归一所需能力（agent 包不能 import server，故经
+// Config.ReasoningCap 注入）。
+//
+//   - shape=effort 且注册表收录（known）⇒ 带 effort 档位表，agent 按强度就近
+//     归一（如 qwen3.8：high/max→xhigh）。
+//   - shape=switch 且收录 ⇒ SwitchShape=true，agent 在出站时丢弃
+//     reasoning_effort（这类模型只有 thinking 开/关，发 effort 只会 400/空响应）。
+//   - 未收录（known=false）⇒ 零值，agent 原样透传、不归一。
+//
+// format 仅进注册表注记、不改变形状（见 lookupThinkingCapability）。
+func ReasoningCapabilityForModel(format, model string) agent.ReasoningCapability {
+	tc := lookupThinkingCapability(format, model)
+	if !tc.Known {
+		return agent.ReasoningCapability{} // 未收录：能力未知，agent 保守透传
+	}
+	if tc.Shape == shapeSwitch {
+		return agent.ReasoningCapability{SwitchShape: true}
+	}
+	return agent.ReasoningCapability{EffortLevels: tc.Levels, Default: tc.Default}
 }
 
 // pgThinkingLevels 是 GET /api/llm/thinking-levels?format=&model= 的 handler：

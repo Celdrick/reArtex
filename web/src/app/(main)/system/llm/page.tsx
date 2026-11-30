@@ -633,6 +633,12 @@ function ProfileSheet({
   // 强度下拉的选项集：注册表 levels（shape=effort）+ 「不发送」哨兵 + 当前已存值
   // （自定义兜底：注册表没收录的档位仍可选择/回显，第三层手动兜底）。
   const effortOptions = React.useMemo(() => {
+    // switch 形态模型（glm/deepseek/百炼 qwen 等）只有 thinking 开/关，没有
+    // reasoning_effort 词表：下拉只给「不发送」，不再回退通用强度全集——旧回退
+    // 会列出 high/max 这类该模型必拒的档位，诱导配置出必 400 的值。
+    if (thinkCap?.shape === "switch") {
+      return [{ value: NONE, label: "不发送（默认）" }];
+    }
     const levels =
       thinkCap && thinkCap.shape === "effort" && thinkCap.levels.length > 0
         ? thinkCap.levels
@@ -648,6 +654,15 @@ function ProfileSheet({
     }
     return opts;
   }, [thinkCap, probeRes, effort]);
+
+  // 注册表判定为 switch 形态时，把可能残留的强度档（旧数据/切换模型前的输入）
+  // 立即归零：下拉已只列「不发送」，测试/保存/探测三条出站路径也都发空，避免
+  // 给只认开关的模型带上它不支持的 reasoning_effort。
+  React.useEffect(() => {
+    if (thinkCap?.shape === "switch" && effort !== NONE) {
+      setEffort(NONE);
+    }
+  }, [thinkCap, effort]);
 
   async function loadModels() {
     if (loadingModels) return;
@@ -682,7 +697,7 @@ function ProfileSheet({
         apiKey,
         proxy,
         toStore(thinkingType),
-        toStore(effort),
+        thinkCap?.shape === "switch" ? "" : toStore(effort),
         profileId,
         streaming,
         sessionHeaderKey.trim(),
@@ -722,7 +737,9 @@ function ProfileSheet({
         proxy,
         api_key: apiKey,
         thinking_type: toStore(thinkingType),
-        reasoning_effort: toStore(effort),
+        // switch 探测逐档改的是 thinking 开关；effort 必须发空，否则等于
+        // 在测一个生产中不会出现、模型也不支持的组合。
+        reasoning_effort: thinkCap?.shape === "switch" ? "" : toStore(effort),
         profile_id: profileId,
         streaming,
         session_header_key: sessionHeaderKey.trim(),
@@ -778,7 +795,9 @@ function ProfileSheet({
         rate_per_minute: Number(rpm) || 0,
         context_window_k: Number(cw) || 0,
         thinking_type: toStore(thinkingType),
-        reasoning_effort: toStore(effort),
+        // switch 模型没有 effort 词表：持久化空值，杜绝给它存下必拒的档位；
+        // 后端 provider 边界也会再剥一次，这里先保证库里不留陈旧 effort。
+        reasoning_effort: thinkCap?.shape === "switch" ? "" : toStore(effort),
         priority: Number(priority) || 0,
         pool_exclude: poolExclude,
         streaming,

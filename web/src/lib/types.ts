@@ -1156,6 +1156,9 @@ export interface LLMProfile {
   priority?: number;
   // true = 不作为故障转移目标（仍可被 agent/任务显式绑定使用）。
   pool_exclude?: boolean;
+  // 后端是否存有可用密钥（只暴露布尔位，密钥本身从不下发）。旧后端不发该字段，
+  // 消费方按 fail-open 处理（?? true），避免老接口下把所有 profile 误判为不可用。
+  api_key_set?: boolean;
   // true（默认）= 流式(SSE) | false = 真·非流式(stream:false，一次性返回)。
   streaming?: boolean;
   // 单次回复的输出上限(token)。0 = 不发送该字段，由服务端默认值决定。

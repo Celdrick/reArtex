@@ -90,6 +90,13 @@ type Config struct {
 	// Retry 是该配置解析后的重试参数(profile 覆盖 → 全局策略 → 内置默认,由
 	// server 侧解析)。三层的含义见 RetryConfig;零值 = 完全沿用内置默认。
 	Retry RetryConfig
+	// ReasoningCap 是该 profile 模型的思考强度能力（由 server 侧
+	// thinking_registry 查得后注入；agent 包自身没有模型注册表）。零值=能力
+	// 未知 ⇒ NewProvider 不做归一、原样透传。已知时 NewProvider 会在真实
+	// provider 外包一层 effortNormalizingProvider：profile 默认 effort 在构建
+	// 时归一，请求级覆盖（execution profile/agent 档位）在每次请求时归一；
+	// switch 形态模型则直接丢弃 effort，只保留 thinking 开关。
+	ReasoningCap ReasoningCapability
 }
 
 // RetryConfig 是随一个 LLM 配置走的重试参数。每层的「次数」统一语义:
@@ -334,7 +341,11 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	// 思考开关与强度两个字段各自透传(空 = 该字段不发送)。二者解耦:
 	// 可只发 thinking.type、只发 effort、都发、或都不发。
 	lc.ThinkingType = c.ThinkingType
-	lc.ReasoningEffort = c.ReasoningEffort
+	lc.ReasoningEffort = NormalizeReasoningEffort(c.ReasoningEffort, c.ReasoningCap)
+	// profile 默认 effort 已在构建期归一（上一行）；请求级覆盖（execution
+	// profile 的 super_heavy→high、agent 思考档覆盖）走下面这个包装器逐请求
+	// 归一。llm 内置 provider 在请求未带 effort 时回落到 lc.ReasoningEffort，
+	// 故两层都要处理：只包不归一会漏掉请求覆盖，只归 lc 不包会漏掉请求值。
 	// 输出上限的字段名选择(空 = 用 max_tokens)。上限的「值」不在这里:它每轮随
 	// agentcore.Options.MaxTokens 走,provider 只决定把它塞进哪个键。
 	lc.MaxTokensField = c.MaxTokensField
@@ -352,7 +363,11 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	} else if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
-	return llm.NewProvider(lc)
+	prov, err := llm.NewProvider(lc)
+	if err != nil {
+		return nil, err
+	}
+	return newEffortNormalizingProvider(prov, c.ReasoningCap), nil
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,

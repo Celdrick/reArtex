@@ -193,12 +193,26 @@ func (n *Normalizer) logFailSample(kind string, acc *llm.Accumulator, err error)
 	msg := acc.Message()
 	text := msg.Text()
 	uses := msg.ToolUses()
-	preview := text
-	if len(preview) > 200 {
-		preview = string([]rune(preview)[:200])
-	}
+	// 按 rune 数（而非字节数）截断：旧实现用 len()>200 的字节判断却切 200 个
+	// rune，160 rune 的 CJK（480 字节）会进入分支后切越界 panic。见 clipPreviewRunes。
+	preview := clipPreviewRunes(text, 200)
 	log.Printf("[sod] 规整器失败#%d kind=%s err=%v | 响应形状: text_len=%d tool_uses=%d text前200=%q",
 		seq, kind, err, len([]rune(strings.TrimSpace(text))), len(uses), preview)
+}
+
+// clipPreviewRunes 返回 s 的至多 maxRunes 个 rune 的前缀，按【字符数】而非
+// 字节数判断是否截断。v0.15.95 的旧守卫 `if len(preview) > 200 {
+// string([]rune(preview)[:200]) }` 混用字节门槛与 rune 切片：160 rune 的
+// CJK（3 字节/字 ⇒ 480 字节）满足字节条件进入分支，却对只有 160 rune 的
+// 串切 [:200] ⇒ slice bounds out of range panic。这里先把字符串转一次
+// []rune（同时得到字符数与可切片的 rune 序列，只做一次分配），不超长直接
+// 原样返回（不重新分配），超长才切。ASCII 与任意合法 UTF-8 输入都不会 panic。
+func clipPreviewRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
 }
 
 // normalizeInner 是 Normalize 的实现体（调用形态照抄既有先例
