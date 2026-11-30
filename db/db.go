@@ -537,6 +537,22 @@ func Open(dsn string) (*DB, error) {
 		if err := schemaDB.EnsureEdge2Schema(); err != nil {
 			return fmt.Errorf("apply edge-methodology schema: %w", err)
 		}
+		// 仓库监控（db/monitor.go）：monitor_repos/monitor_findings 两表
+		// （db/schema_monitor.sql）。启动序列漏接——受限运行角色建不了表，
+		// 懒执行会在监控轮询写库时报 42P01。在运行角色授权块之前应用。
+		if err := schemaDB.EnsureMonitorSchema(); err != nil {
+			return fmt.Errorf("apply monitor schema: %w", err)
+		}
+		// OSV 事件去重（db/osv_events.go）：osv_event_dedup 一表，DDL 内联在
+		// osv_events.go。同上，启动期用有 DDL 权限的连接建好。
+		if err := schemaDB.EnsureOSVEventsSchema(); err != nil {
+			return fmt.Errorf("apply osv-events schema: %w", err)
+		}
+		// CVE 线索（db/cve_match.go）：cve_hints 一表
+		// （db/schema_cve_match.sql）。同上，避免运行期懒执行撞权限。
+		if err := schemaDB.EnsureCVEMatchSchema(); err != nil {
+			return fmt.Errorf("apply cve-match schema: %w", err)
+		}
 		// 把受限运行角色的权限收敛到最小集（幂等）。表集随 schema 演进，
 		// 所以每次启动都重授一次：新增的表自动进授权范围，不用重跑脚本。
 		if adminDSN != "" {

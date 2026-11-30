@@ -305,4 +305,27 @@ func markRuntimeSchemasReady(pool *sql.DB) {
 	interceptScopeSchemaReady.Store(pool, struct{}{})
 	// A-13（0.15.82）：凭据熔断状态表（db/credbreaker.go）——启动期已应用，运行期免 DDL。
 	credBreakerSchemaReady.Store(pool, struct{}{})
+	// 0.15.95 热修：下列 10 层的 memo 漏登记，运行期懒执行 DDL 会以受限角色
+	// artex_app 跑而被 42501（permission denied for schema public）拒掉。
+	// 启动期 schemaDB 已用迁移连接把 DDL 应用过 ⇒ 这里统一标记就位，运行期免 DDL。
+	// 业务建模（db/business_graph.go，biz_nodes/edges/anchors/layer_diffs/model_versions）。
+	bizSchemaReady.Store(pool, struct{}{})
+	// CVE 线索（db/cve_match.go，cve_hints）。
+	cveMatchSchemaReady.Store(pool, struct{}{})
+	// 方法论配置（db/edge_methodology.go，edge_methodologies）。
+	edge2SchemaReady.Store(pool, struct{}{})
+	// 偏锋探索（db/edge_run.go，edge_cells/edge_runs）。
+	edgeSchemaReady.Store(pool, struct{}{})
+	// 覆盖缺口（db/gap.go，coverage_gaps）。
+	gapSchemaReady.Store(pool, struct{}{})
+	// 意图冲突仲裁（db/intent_conflicts.go，intent_conflicts）。
+	intent2SchemaReady.Store(pool, struct{}{})
+	// 小程序渗透（db/miniprogram_tokens.go，miniprogram_tokens）。
+	miniprogramSchemaReady.Store(pool, struct{}{})
+	// 仓库监控（db/monitor.go，monitor_repos/monitor_findings）。
+	monitorSchemaReady.Store(pool, struct{}{})
+	// OSV 事件去重（db/osv_events.go，osv_event_dedup）。
+	osvEventsSchemaReady.Store(pool, struct{}{})
+	// 单循环硬锁与升级提议（db/escalation.go，conversations.single_loop/task_escalation_proposals）。
+	selfLoopSchemaReady.Store(pool, struct{}{})
 }
