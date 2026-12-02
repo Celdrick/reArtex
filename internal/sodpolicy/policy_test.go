@@ -52,6 +52,28 @@ func TestNotGatedToolsHasNoDuplicates(t *testing.T) {
 	}
 }
 
+// TestSkillExemptionOnlyForInstructionLoad 钉住 hotfix3 的 SoD 边界：
+// Skill 只加载指令文本（无进程/出网/FS 写副作用），必须在放行清单内；
+// 而命令执行类工具与轮换工具本身绝不允许混入这份清单。
+func TestSkillExemptionOnlyForInstructionLoad(t *testing.T) {
+	exempt := map[string]bool{}
+	for _, name := range NotGatedTools {
+		exempt[name] = true
+	}
+	if !exempt["Skill"] {
+		t.Fatal("Skill（只读指令加载）应在 NotGatedTools 放行清单内")
+	}
+	// 副作用工具必须继续走完整 SoD 链。
+	for _, mustStayGated := range []string{
+		"Bash", "shell_open", "shell_send",
+		"rotate_task_proxy", "clear_task_proxy",
+	} {
+		if exempt[mustStayGated] {
+			t.Fatalf("%s 有真实副作用，不得加入 NotGatedTools", mustStayGated)
+		}
+	}
+}
+
 // TestVerdictsAreExactlyThree 断言裁决恰好三态 —— 闸门多产一种结果，就多
 // 一类「调用方忘了处理」的动作（第四态永远是放行还是拒绝的问题）。
 //

@@ -40,12 +40,13 @@ func jsonResult(v any) (actool.Result, error) {
 func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.findingRetestTools()...)
-	tools = append(tools, s.platformTools()...) // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
-	tools = append(tools, s.bizTools()...)      // 业务建模工具(BIZ；tools 表按绑定过滤，默认 bizmodeler)
-	tools = append(tools, s.edgeTools()...)     // 偏锋探索工具(EDGE；绑定矩阵见 seedEdgeTools)
-	tools = append(tools, s.mpTools()...)       // 小程序渗透工具(MP；token 池作用域工具，绑 pentest/worker/auto/mainagent)
-	tools = append(tools, s.arbiterTools()...)  // 意图仲裁工具(0.14.1；绑 arbiter，宿主落笔)
-	tools = append(tools, s.cveTools()...)      // CVE 情报只读工具(B-03G；经 cveintel 客户端走 sidecar，默认零绑定，绑定后走 deferred 披露)
+	tools = append(tools, s.platformTools()...)    // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
+	tools = append(tools, s.bizTools()...)         // 业务建模工具(BIZ；tools 表按绑定过滤，默认 bizmodeler)
+	tools = append(tools, s.edgeTools()...)        // 偏锋探索工具(EDGE；绑定矩阵见 seedEdgeTools)
+	tools = append(tools, s.mpTools()...)          // 小程序渗透工具(MP；token 池作用域工具，绑 pentest/worker/auto/mainagent)
+	tools = append(tools, s.arbiterTools()...)     // 意图仲裁工具(0.14.1；绑 arbiter，宿主落笔)
+	tools = append(tools, s.cveTools()...)         // CVE 情报只读工具(B-03G；经 cveintel 客户端走 sidecar，默认零绑定，绑定后走 deferred 披露)
+	tools = append(tools, s.proxyRotateTools()...) // hotfix3 任务级出口轮换（绑 pentest/worker/auto/mainagent）
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] 加载失败: %v", err)
@@ -647,6 +648,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedCveTools()               // CVE 情报四工具播种（B-03G，默认零绑定；绑定后 deferred 披露）
 	s.ensureMpArtifactsDir()       // 产物根目录（工作目录纪律：data_dir/artifacts/miniprogram）
 	s.seedTaskEscalationBindings() // 升级提议工具补绑 auto/mainagent（0.15.44，一次性）
+	s.seedProxyRotateTools()       // hotfix3 出口轮换工具播种（绑 pentest/worker/auto/mainagent）
 }
 
 // seedTaskEscalationBindings（0.15.44 #12，一次性迁移）：propose_task_escalation

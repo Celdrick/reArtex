@@ -222,6 +222,21 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// taskUpstream 是任务级出口代理覆盖（hotfix3）：taskID -> *url.URL。
+	// 命中任务的请求走它，未命中回落全局 upstream；热改对之后的新连接即时生效。
+	// 纯进程内状态：进程重启即清空，任务的出口选择 fail-safe 回到全局/直连。
+	taskUpstream sync.Map // int64 -> *url.URL
+	// flowReqTask 把 sink 已解出的任务身份按「入口请求指针」交给 upstream 选择
+	// 闭包。HTTPS 拦截路径上 go-mitmproxy 在拨号前就摘掉了身份头（见 sink
+	// .Requestheaders 与 stripEgressIdentity），闭包从头里已取不到任务号；而闭包
+	// 收到的 *http.Request 与 sink 处理的是同一个入口请求（拦截路径经
+	// proxyReqCtxKey 回传，明文路径经 initHttpDialFn），故按指针传递，响应/出错
+	// 路径即删，绝不做跨请求缓存。
+	flowReqMu   sync.Mutex
+	flowReqTask map[*http.Request]int64
+	// rotateCount 记录每个任务「成功轮换」的累计次数（int64 -> *atomic.Int64），
+	// 给宿主侧的单任务轮换上限提供内存计数；纯进程内状态，重启清零。
+	rotateCount sync.Map
 	// egress 是出网目的地判定（写侧）。未注入时，带任务身份的请求一律拒绝 ——
 	// 判不出范围就没有授权边界，那种情况下「放行」就是越权。
 	egress atomic.Pointer[egressScopeHolder]
@@ -282,7 +297,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	p.SetUpstreamProxy(func(req *http.Request) (*url.URL, error) { return t.selectUpstream(req), nil })
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
@@ -432,6 +447,129 @@ func (t *Traffic) SetUpstreamProxy(raw string) error {
 	return nil
 }
 
+// SetTaskUpstream 绑定单个任务的出口代理（hotfix3）。raw 留空等价于
+// ClearTaskUpstream。地址校验复用全局代理同一套口径（http/https/socks5）；
+// 只影响该任务之后建立的新连接，全局代理与其他任务的出口都不动。
+func (t *Traffic) SetTaskUpstream(taskID int64, raw string) error {
+	if taskID <= 0 {
+		return fmt.Errorf("taskID 必须为正数，得到 %d", taskID)
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		t.taskUpstream.Delete(taskID)
+		return nil
+	}
+	u, err := ValidateProxyURL(raw)
+	if err != nil {
+		return err
+	}
+	t.taskUpstream.Store(taskID, u)
+	return nil
+}
+
+// ClearTaskUpstream 移除单个任务的出口覆盖，使其回落全局代理/直连。
+func (t *Traffic) ClearTaskUpstream(taskID int64) {
+	if taskID > 0 {
+		t.taskUpstream.Delete(taskID)
+	}
+}
+
+// ClearAllTaskUpstreams 清空全部任务级覆盖（进程关闭/整体撤防用）。
+func (t *Traffic) ClearAllTaskUpstreams() {
+	t.taskUpstream.Range(func(k, _ any) bool {
+		t.taskUpstream.Delete(k)
+		return true
+	})
+}
+
+// TaskUpstreamCount 返回当前持有出口覆盖的任务数（测试/诊断用）。
+func (t *Traffic) TaskUpstreamCount() int {
+	n := 0
+	t.taskUpstream.Range(func(_, _ any) bool { n++; return true })
+	return n
+}
+
+// IncTaskRotateCount 给任务的成功轮换计数加一并返回新值。计数只增不减、
+// 进程内有效（重启清零）；clear 不重置，防止「轮换-清空-再轮换」绕开单任务上限。
+func (t *Traffic) IncTaskRotateCount(taskID int64) int64 {
+	if taskID <= 0 {
+		return 0
+	}
+	v, _ := t.rotateCount.LoadOrStore(taskID, &atomic.Int64{})
+	return v.(*atomic.Int64).Add(1)
+}
+
+// TaskRotateCount 返回任务累计成功轮换次数（未记录为 0）。
+func (t *Traffic) TaskRotateCount(taskID int64) int64 {
+	v, ok := t.rotateCount.Load(taskID)
+	if !ok {
+		return 0
+	}
+	return v.(*atomic.Int64).Load()
+}
+
+// HasTaskUpstream 报告任务当前是否持有出口覆盖。
+func (t *Traffic) HasTaskUpstream(taskID int64) bool {
+	if taskID <= 0 {
+		return false
+	}
+	_, ok := t.taskUpstream.Load(taskID)
+	return ok
+}
+
+// selectUpstream 是 go-mitmproxy 的 upstream 选择闭包：先查任务级覆盖，
+// 再回落全局 upstream（nil = 直连）。任务身份优先取 sink 按请求指针暂存的值
+// （覆盖身份头已被摘除的 HTTPS 拦截路径），取不到再尝试从头解（明文代理路径
+// 的双保险）。
+func (t *Traffic) selectUpstream(req *http.Request) *url.URL {
+	taskID := t.flowRequestTask(req)
+	if taskID == 0 {
+		taskID, _ = egressTaskOf(req)
+	}
+	if taskID > 0 {
+		if v, ok := t.taskUpstream.Load(taskID); ok {
+			if u, ok := v.(*url.URL); ok && u != nil {
+				return u
+			}
+		}
+	}
+	return t.upstream.Load()
+}
+
+// stashFlowRequestTask 记录「入口请求指针 -> 任务号」，供 upstream 选择闭包读取。
+func (t *Traffic) stashFlowRequestTask(req *http.Request, taskID int64) {
+	if req == nil || taskID <= 0 {
+		return
+	}
+	t.flowReqMu.Lock()
+	defer t.flowReqMu.Unlock()
+	if t.flowReqTask == nil {
+		t.flowReqTask = map[*http.Request]int64{}
+	}
+	t.flowReqTask[req] = taskID
+}
+
+// flowRequestTask 读取（不删除）入口请求对应的任务号。选择闭包可能因拨号重试
+// 被同一请求触发多次，所以不能 read-once；删除统一走 clearFlowRequestTask。
+func (t *Traffic) flowRequestTask(req *http.Request) int64 {
+	if req == nil {
+		return 0
+	}
+	t.flowReqMu.Lock()
+	defer t.flowReqMu.Unlock()
+	return t.flowReqTask[req]
+}
+
+// clearFlowRequestTask 在 flow 终结路径上摘掉暂存，避免入口请求对象滞留。
+func (t *Traffic) clearFlowRequestTask(req *http.Request) {
+	if req == nil {
+		return
+	}
+	t.flowReqMu.Lock()
+	defer t.flowReqMu.Unlock()
+	delete(t.flowReqTask, req)
+}
+
 // ValidateProxyURL parses and checks a proxy URL (http/https/socks5, optional
 // user:pass), returning the parsed URL. Exposed so callers can validate a global
 // proxy before persisting it even when the traffic proxy itself is disabled.
@@ -529,6 +667,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	}
 	if attributed {
 		s.setFlowTask(f, taskID)
+		s.t.stashFlowRequestTask(raw, taskID)
 		if raw.Method == http.MethodConnect {
 			s.setTunnelTask(f.ConnContext, taskID)
 		}
@@ -640,6 +779,7 @@ func (s *sink) tunnelChannel(c *mproxy.ConnContext) string {
 
 func (s *sink) Response(f *mproxy.Flow) {
 	if f.Request == nil || f.Response == nil {
+		s.releaseFlowRequest(f)
 		return
 	}
 	taskID := s.takeFlowTask(f)
@@ -653,13 +793,42 @@ func (s *sink) Response(f *mproxy.Flow) {
 		decision = egressDecisionChannel
 	}
 	s.t.recordExchange(f, exchangeMeta{TaskID: taskID, Decision: decision})
+	s.releaseFlowRequest(f)
+}
+
+// Responseheaders 只在 CONNECT 建隧道时被 go-mitmproxy 触发（普通请求没有这个
+// 事件）：隧道建成即释放 CONNECT 入口请求的暂存——它的使命（选 CONNECT 拨号的
+// 上游）已经完成，后续内层请求各有自己的入口请求与暂存。
+func (s *sink) Responseheaders(f *mproxy.Flow) {
+	if f != nil && f.Request != nil && f.Request.Raw() != nil &&
+		f.Request.Raw().Method == http.MethodConnect {
+		s.releaseFlowRequest(f)
+	}
+}
+
+// releaseFlowRequest 摘掉入口请求指针上的任务暂存。
+func (s *sink) releaseFlowRequest(f *mproxy.Flow) {
+	if f == nil || f.Request == nil {
+		return
+	}
+	s.t.clearFlowRequestTask(f.Request.Raw())
 }
 
 // RequestError fires when a request through an established MITM tunnel fails. If
 // the failure looks proxy/protocol-caused (h2 quirks, HEAD-with-body, protocol
 // errors) — not a plain target-unreachable error — we flag the host for
 // transparent passthrough so future requests to it succeed instead of dying.
-func (s *sink) RequestError(f *mproxy.Flow, err error) { s.t.maybePassthrough(f, err) }
+func (s *sink) RequestError(f *mproxy.Flow, err error) {
+	s.releaseFlowRequest(f)
+	s.t.maybePassthrough(f, err)
+}
+
+// HTTPConnectError 在 CONNECT 拨号失败时触发：flow 不会再有 Response，必须在这里
+// 释放暂存，否则入口请求对象会一直留在 map 里直到进程退出。
+func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) { s.releaseFlowRequest(f) }
+
+// WebSocketEnd 是 WebSocket flow 的终结事件（WebSocket 不触发 Response）。
+func (s *sink) WebSocketEnd(f *mproxy.Flow) { s.releaseFlowRequest(f) }
 
 // maybePassthrough marks a host to be tunneled transparently on the next
 // connection, but only for errors the proxy itself caused — a target that is

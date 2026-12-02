@@ -214,6 +214,10 @@ var NotGatedTools = []string{
 	"traffic_get", "traffic_search", "traffic_blob",
 	// 平台结构化记账（B1）：写侧目标固定在任务图/回执表，不触宿主 FS、不出网。
 	"record_fact", "record_progress", "list_progress_receipts",
+	// Skill（hotfix3）：加载 skill 指令文本——只读平台自带/受信知识库，
+	// 不派生进程、不出网、不写宿主 FS，风险等级与 SearchExtraTools/traffic_get
+	// 相同。真正产生副作用的 rotate_task_proxy 等工具不随此豁免，仍走完整 SoD 链。
+	"Skill",
 }
 
 // NormalizerAgentKey 是意图规整 agent 的规范 key。

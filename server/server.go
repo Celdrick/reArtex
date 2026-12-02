@@ -4009,6 +4009,12 @@ func (s *Server) settingsPayload() map[string]any {
 		"amber_enabled":   s.amberEnabled(),
 		"amber_base_url":  s.amberBaseURL(),
 		"amber_token_set": s.amberToken() != "" || osGetenv("AMBER_OWNER_TOKEN") != "",
+		// hotfix3 任务级出口轮换：地址明文回显（非凭据，且需支持回环 mock）；
+		// 令牌只回「已配置」布尔位，永不回显；上限与开关原样回显当前生效值。
+		"proxy_rotate_enabled":      s.m.pg.ProxyRotateEnabled(),
+		"proxy_provider_base_url":   s.m.pg.ProxyProviderBaseURL(),
+		"proxy_provider_token_set":  s.m.pg.ProxyProviderTokenSet(),
+		"proxy_rotate_max_per_task": s.m.pg.ProxyRotateMaxPerTask(),
 	}
 }
 
@@ -4097,6 +4103,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 也不入 settings——只回 amber_token_set 布尔位。
 		AmberEnabled *bool   `json:"amber_enabled"`
 		AmberBaseURL *string `json:"amber_base_url"`
+		// hotfix3 出口轮换：token 只写不读（null=不改，""=清空），其余即时生效。
+		ProxyRotateEnabled *bool   `json:"proxy_rotate_enabled"`
+		ProxyProviderURL   *string `json:"proxy_provider_base_url"`
+		ProxyProviderToken *string `json:"proxy_provider_token"`
+		ProxyRotateMax     *int    `json:"proxy_rotate_max_per_task"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -4304,6 +4315,36 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		changed = true
+	}
+	// hotfix3 出口轮换设置：全部热读，无需重建 agent。
+	if req.ProxyRotateEnabled != nil {
+		if err := s.m.pg.SetBool(db.SettingProxyRotateEnabled, *req.ProxyRotateEnabled); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.ProxyProviderURL != nil {
+		if err := s.m.pg.SetProxyProviderBaseURL(*req.ProxyProviderURL); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if req.ProxyProviderToken != nil {
+		// null=不改；""=清空（SetProxyProviderToken 内部区分）。
+		if err := s.m.pg.SetProxyProviderToken(*req.ProxyProviderToken); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if req.ProxyRotateMax != nil {
+		if *req.ProxyRotateMax <= 0 {
+			writeErr(w, 400, "proxy_rotate_max_per_task 必须为正数")
+			return
+		}
+		if err := s.m.pg.SetSetting(db.SettingProxyRotateMaxPerTask, strconv.Itoa(*req.ProxyRotateMax)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 	}
 	if changed {
 		// rebuild agents so the new proxy/tools/prompt/web-search take hold (only if LLM configured).

@@ -265,12 +265,12 @@ const (
 	settingLegacyAutoAccept = "legacy_auto_accept"
 	// settingAutoScaling（0.15.17，默认关）：执行档位自动升降缩放（planner 轮界
 	// 评估：高危发现/连续失败升档，熔断预算 70% 降档；3 轮冷却滞回）。
-	settingAutoScaling = "auto_scaling"
-	settingWebSearchOn         = "web_search_enabled"
-	settingWebSearchBackend    = "web_search_backend"
-	settingBraveKey            = "brave_search_api_key"
-	settingTavilyKey           = "tavily_search_api_key"
-	settingWebSearchProxy      = "web_search_proxy"
+	settingAutoScaling      = "auto_scaling"
+	settingWebSearchOn      = "web_search_enabled"
+	settingWebSearchBackend = "web_search_backend"
+	settingBraveKey         = "brave_search_api_key"
+	settingTavilyKey        = "tavily_search_api_key"
+	settingWebSearchProxy   = "web_search_proxy"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -708,54 +708,57 @@ func (m *Manager) SetWebSearch(on bool, backend string, braveKey, tavilyKey, pro
 	return nil
 }
 
-// browserMCPName is the seeded Playwright MCP whose proxy args + CA env are kept
-// in sync with the traffic-capture toggle.
-const browserMCPName = "browser"
+// browserMCPNames 是需要与流量录制开关同步代理参数的 Playwright 系 MCP 名集合：
+// 内置 "browser" 之外，playwright-cli 通道（名即 "playwright-cli"）同样要挂捕获
+// 代理并信任 MITM CA，否则该通道的浏览器流量会绕过录制与任务级出口轮换。
+var browserMCPNames = map[string]struct{}{
+	"browser":        {},
+	"playwright-cli": {},
+}
+
+// isBrowserMCPName 报告 name 是否属于受控的 Playwright 系 MCP。
+func isBrowserMCPName(name string) bool {
+	_, ok := browserMCPNames[name]
+	return ok
+}
 
 // syncBrowserMCPProxy reconciles the seeded browser MCP's proxy args + CA env with
 // the current traffic-capture state: capture on → route Playwright through the
 // recording proxy (--proxy-server) and trust its MITM CA (NODE_EXTRA_CA_CERTS);
-// capture off → strip both. Idempotent, and a no-op if the user deleted/renamed the
-// MCP. Must be called WITHOUT m.mu held (ProxyAddr/ProxyCACert take the lock).
+// capture off → strip both. Idempotent, and a no-op for MCPs the user
+// deleted/renamed. Must be called WITHOUT m.mu held (ProxyAddr/ProxyCACert take the lock).
 func (m *Manager) syncBrowserMCPProxy() {
 	servers, err := m.pg.ListMCP()
 	if err != nil {
 		log.Printf("[mcp] browser 代理同步: 读取 MCP 列表失败: %v", err)
 		return
 	}
-	var srv *pgdb.MCPServer
-	for _, s := range servers {
-		if s.Name == browserMCPName {
-			srv = s
-			break
-		}
-	}
-	if srv == nil {
-		return // user removed/renamed it — leave it alone
-	}
-
 	proxy := m.ProxyAddr()  // "" when capture off
 	cert := m.ProxyCACert() // "" when capture off
-
-	args := stripProxyArgs(decodeStrSlice(srv.Args))
-	env := decodeStrMap(srv.Env)
-	delete(env, "NODE_EXTRA_CA_CERTS")
-	if proxy != "" {
-		args = append(args, "--proxy-server", proxy)
-		if cert != "" {
-			env["NODE_EXTRA_CA_CERTS"] = cert
+	for _, srv := range servers {
+		if !isBrowserMCPName(srv.Name) {
+			continue
 		}
-	}
-	srv.Args = encodeJSON(args)
-	srv.Env = encodeJSON(env)
-	if _, err := m.pg.SaveMCP(srv); err != nil {
-		log.Printf("[mcp] browser 代理同步失败: %v", err)
-		return
-	}
-	if proxy != "" {
-		log.Printf("[mcp] browser MCP 已挂捕获代理 %s (CA %s)", proxy, cert)
-	} else {
-		log.Printf("[mcp] browser MCP 已移除捕获代理配置")
+		args := stripProxyArgs(decodeStrSlice(srv.Args))
+		env := decodeStrMap(srv.Env)
+		delete(env, "NODE_EXTRA_CA_CERTS")
+		if proxy != "" {
+			args = append(args, "--proxy-server", proxy)
+			if cert != "" {
+				env["NODE_EXTRA_CA_CERTS"] = cert
+			}
+		}
+		srv.Args = encodeJSON(args)
+		srv.Env = encodeJSON(env)
+		if _, err := m.pg.SaveMCP(srv); err != nil {
+			log.Printf("[mcp] browser 代理同步失败(%s): %v", srv.Name, err)
+			continue
+		}
+		if proxy != "" {
+			log.Printf("[mcp] %s MCP 已挂捕获代理 %s (CA %s)", srv.Name, proxy, cert)
+		} else {
+			log.Printf("[mcp] %s MCP 已移除捕获代理配置", srv.Name)
+		}
 	}
 }
 
@@ -928,7 +931,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		CoverageEnabled: pt.CoverageEnabled, ScopeConfigured: pt.ScopeConfigured,
-		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
+		FirstRunAt: unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), notify: make(chan struct{}, 1),
 	}
 }
@@ -1575,6 +1578,9 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 	}
 	if registered == nil {
 		m.forgetTask(id, n)
+		if m.traffic != nil {
+			m.traffic.ClearTaskUpstream(n) // hotfix3：任务消失即撤掉任务级出口覆盖
+		}
 		return result, nil
 	}
 
@@ -1630,6 +1636,9 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 		}
 	}
 	m.forgetTask(id, n)
+	if m.traffic != nil {
+		m.traffic.ClearTaskUpstream(n) // hotfix3：任务删除即撤掉任务级出口覆盖
+	}
 	if err := errors.Join(finalizeErrs...); err != nil {
 		return result, &taskDeleteCommittedError{err: err}
 	}
