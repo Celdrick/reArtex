@@ -1,6 +1,7 @@
 ---
 name: proxy-rotate
 description: 当测试请求被拦截（连续 403/429/503，或响应体含 WAF 特征字，或 TCP/TLS 连接无法建立、HTTP 黑洞），且确认是当前出口 IP 被封、目标在本任务授权范围内时调用，通过 rotate_task_proxy 切换本任务出口 IP 后做有界重试。
+mcps: playwright-cli, browser
 ---
 
 # WAF Proxy Rotate — 封禁时切换任务级出口
