@@ -498,18 +498,32 @@ func (c *Chain) PreToolUse(ctx context.Context, name string, input []byte) (bool
 
 	// ④ 任务上下文缺失 ⇒ 无法判定授权范围 ⇒ 拒绝（fail-closed）。
 	// 查不出来不等于没有限制 —— 与 db/quota.go 的既有契约一字不差。
-	if call.taskID <= 0 {
+	//
+	// hotfix7 唯一例外：实现上不出网、无外部连接目标的本地/元工具
+	// （noEgressLocalTools，如后台任务读 TaskList/TaskOutput、本地 PTY 会话操作）。
+	// 它们没有 host 可判范围，scope 本就按构造通过（pass(no_egress_local)），缺
+	// 任务上下文不改变其安全性——闸门其余检查（熔断/额度/tier2/anomaly）照跑、
+	// 一次性凭证照铸、决策照留痕，审计带 bypassed_normalizer +
+	// bypass_reason=no_egress_local。能派生进程/出网/写平台的工具
+	// （Monitor/Bash/shell_open/WebFetch/arbiter_resolve…）不在该表，照旧 fail-closed。
+	noTaskEgressExempt := call.taskID <= 0 && NoEgressLocalTool(deferredInnerName(name, payload))
+	if call.taskID <= 0 && !noTaskEgressExempt {
 		return c.deny(ctx, call, sodpolicy.ReasonScopeUnavailable,
 			"任务上下文缺失，无法判定授权范围，按失败关闭处理")
 	}
 
-	// ⑤ 范围摘要（缓存键的一个分量）：范围一变 ⇒ 缓存必失效。
-	scopeDigest, err := c.scopeDigest(call.taskID)
-	if err != nil {
-		return c.deny(ctx, call, sodpolicy.ReasonScopeUnavailable,
-			"范围摘要不可用，按失败关闭处理")
+	// ⑤ 范围摘要（缓存键的一个分量）：范围一变 ⇒ 缓存必失效。无任务的 no-egress
+	// 本地工具没有可判范围（scope 按构造通过），跳过这次任务级查询——它对
+	// taskID<=0 只回空摘要、无裁决价值，还白发一次 DB。
+	var err error
+	if !noTaskEgressExempt {
+		scopeDigest, sErr := c.scopeDigest(call.taskID)
+		if sErr != nil {
+			return c.deny(ctx, call, sodpolicy.ReasonScopeUnavailable,
+				"范围摘要不可用，按失败关闭处理")
+		}
+		call.scopeDigest = scopeDigest
 	}
-	call.scopeDigest = scopeDigest
 
 	// ⑤.0 credential circuit（0.15.44 #6，0.15.47 收窄为注册制）：凭据级熔断
 	// ——**注册进凭据面的工具**（settings 键 sod_credential_tools，默认空）
@@ -1259,6 +1273,13 @@ var noEgressLocalTools = map[string]bool{
 	"shell_read":    true,
 	"shell_close":   true,
 	"TaskStop":      true,
+	// hotfix7：后台任务/会话的本地只读面——只读本进程任务注册表（norma
+	// ToolContext.Tasks），不派生进程、不开 socket、不写平台状态（TaskOutput
+	// 标记 ReadOnly/allowReadOnly）。无任务上下文的聊天/仲裁通道也要能列任务/
+	// 读输出，故随本表豁免任务上下文 fail-closed（链顶④）；闸门其余检查与
+	// bypass 审计标记照跑。能起 shell 的 Monitor 与出网的 WebFetch 绝不入表。
+	"TaskList":      true,
+	"TaskOutput":    true,
 	"kill_work":     true,
 	"steer_work":    true,
 	"record_memory": true,
