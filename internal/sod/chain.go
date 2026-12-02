@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/artex/internal/sodpolicy"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // reentrancyKey 是重入标记的 ctx 键（私有类型 ⇒ 外部无法伪造）。
@@ -853,6 +854,11 @@ func (c *Chain) PostToolUse(ctx context.Context, name string, input, result []by
 		// 治理拒绝（本次调用根本没执行）不喂熔断：只有真执行了的失败才计数。
 		if c.deniedRecently(name, input) {
 			c.recentDenied.Delete(name + "|" + CanonicalDigest(input))
+		} else if isWrapperRejection(name, result, isErr) {
+			// hotfix5：ExecuteExtraTool 的包装层拒绝（直接工具误路由 / deferred
+			// 未解锁）没有任何内部工具执行，不是工具失败，不能喂熔断——否则模型
+			// 一次误路由就把整条 deferred 通道熔断（任务 13 现场：fail_count=17）。
+			// 仍转发给 inner，凭证面与后续观测不丢；真实内部失败照常计数。
 		} else {
 			c.noteCredentialOutcome(name, result, isErr)
 			if err := c.deps.DB.RecordToolCallOutcome(name, isErr); err != nil {
@@ -863,6 +869,22 @@ func (c *Chain) PostToolUse(ctx context.Context, name string, input, result []by
 	if c.inner != nil {
 		c.inner.PostToolUse(ctx, name, input, result, isErr)
 	}
+}
+
+// isWrapperRejection 判定本次结果是否为 ExecuteExtraTool 的包装层拒绝。
+// harness 传入的 result 是 Flatten() 后再 json.Marshal 的 JSON 字符串（带引号
+// 转义），先解一层；解不出来按原文兜底。只信 norma 导出的稳定标记，不匹配
+// 中英文提示词散文。
+func isWrapperRejection(name string, result []byte, isErr bool) bool {
+	if !isErr || name != actool.ExecuteExtraToolName {
+		return false
+	}
+	text := string(result)
+	var unquoted string
+	if err := json.Unmarshal(result, &unquoted); err == nil {
+		text = unquoted
+	}
+	return actool.IsExecuteExtraToolRejection(text)
 }
 
 // Stop 转发给 inner（链不改变收场语义）。

@@ -210,6 +210,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		Tools:           tools,
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
+		DirectTools:     def.DirectTools,
 		PermissionMode:  permission.ModeBypass,
 		EnableWebFetch:  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
 		// egressTaskID(ctx,0)：会话未绑定任务 ⇒ 无任务身份。A-01 翻转后这样的

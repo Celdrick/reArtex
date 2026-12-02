@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"iter"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/norma/harness"
@@ -139,5 +140,55 @@ func TestDeferredLockedToolRejected(t *testing.T) {
 	}
 	if len(results) == 0 || !results[0].IsError {
 		t.Fatalf("locked deferred tool should be rejected, got %+v", results)
+	}
+}
+
+// TestDeferredDirectToolMisroute proves DirectTools discrimination at session
+// level: when a registry tool is listed as direct, routing it through
+// ExecuteExtraTool yields the actionable "call it directly" error and the inner
+// tool never runs (even if the unlock set contains the name).
+func TestDeferredDirectToolMisroute(t *testing.T) {
+	turns := [][]llm.StreamEvent{
+		toolTurn("e1", tool.ExecuteExtraToolName, `{"tool_name":"echo","params":{"msg":"hi"}}`),
+		textTurn("done"),
+	}
+	var n int
+	callModel := func(_ context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+		evs := turns[n]
+		n++
+		return func(yield func(llm.StreamEvent, error) bool) {
+			for _, e := range evs {
+				if !yield(e, nil) {
+					return
+				}
+			}
+		}
+	}
+
+	sess := NewSession(Options{
+		SystemPrompt:   []string{"sys"},
+		Tools:          []tool.CoreTool{deferredEcho()},
+		DeferredTools:  []string{"echo"},
+		UnlockSet:      tool.NewUnlockSet("echo"),
+		DirectTools:    []string{"echo"},
+		PermissionMode: permission.ModeBypass,
+		Deps:           harness.QueryDeps{CallModel: callModel},
+	})
+
+	var results []llm.ContentBlock
+	for ev, err := range sess.Prompt(context.Background(), "echo hi") {
+		if err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		if ev.Kind == harness.KindToolResult {
+			results = append(results, *ev.ToolResult)
+		}
+	}
+	if len(results) == 0 || !results[0].IsError {
+		t.Fatalf("direct-tool misroute should be an error result, got %+v", results)
+	}
+	if got := results[0].Content[0].Text; !strings.Contains(got, "directly available") ||
+		!strings.Contains(got, "call echo directly") {
+		t.Fatalf("expected actionable direct-call error, got %q", got)
 	}
 }

@@ -323,6 +323,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
+		wireDirectToolNameLookup(m.pg) // hotfix5：predicted_tools 误路由规整的直接工具名集合
 		// W4（方案 v10 §6）：记忆检索的幂等 DDL 在启动时装一次（向量通道的表与索引）。
 		// 失败只记日志不阻断启动——全文通道不依赖这张表，检索侧会把缺表报成显式降级。
 		if err := m.pg.EnsureMemoryRetrievalSchema(); err != nil {
@@ -3975,6 +3976,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
 		"web_search_proxy":         proxy,                       // 独立出口代理(http/https/socks5)，空=直连
 		"global_proxy":             s.m.GlobalProxy(),           // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
+		"egress_allowed_ports":     s.settingValue(EgressAllowedPortsSettingKey), // hotfix5：CONNECT 追加端口白名单（默认恒放 443），逗号分隔，空=仅 443
 		"python_interpreter":       strings.TrimSpace(pyStored), // 用户/自动设的值(空=用运行时检测)
 		"workers":                  s.m.Workers(),               // 并发工作 agent 数(默认3)；对之后启动的任务生效
 		"task_concurrency_enabled": concOn,                      // 任务并发上限开关(默认关)
@@ -4068,6 +4070,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TavilyKey        *string `json:"tavily_search_api_key"`
 		WebSearchProxy   *string `json:"web_search_proxy"`   // 独立出口代理(http/https/socks5)；null=不改，""=清空
 		GlobalProxy      *string `json:"global_proxy"`       // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
+		EgressAllowedPorts *string `json:"egress_allowed_ports"` // hotfix5：CONNECT 追加端口白名单；null=不改，""=清空(仅 443)，热读无需重建
 		PythonInterp     *string `json:"python_interpreter"` // 自定义脚本工具的 python 解释器路径
 		Workers          *int    `json:"workers"`            // 并发工作 agent 数(>0)；对之后启动的任务生效
 		// 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
@@ -4342,6 +4345,19 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.m.pg.SetSetting(db.SettingProxyRotateMaxPerTask, strconv.Itoa(*req.ProxyRotateMax)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	// hotfix5：出网 CONNECT 追加端口。热读（egressAllowedPortsSource 带 10s
+	// TTL），不触发 agent 重建；非法输入 fail-loud 返回 400，不静默吞掉。
+	if req.EgressAllowedPorts != nil {
+		normalized, err := normalizeEgressAllowedPorts(*req.EgressAllowedPorts)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := s.m.pg.SetSetting(EgressAllowedPortsSettingKey, normalized); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

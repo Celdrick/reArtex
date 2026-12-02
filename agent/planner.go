@@ -567,6 +567,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		Tools:           tools,
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
+		DirectTools:     def.DirectTools,
 		PermissionMode:  permission.ModeBypass,
 		// A-15 联网门：EnableWebFetch 不再写死 true——代理缺失或无任务身份即不装
 		// WebFetch（执行层强制，不再只靠提示词约束）；齐全时与原行为一致：走记录

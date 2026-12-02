@@ -24,7 +24,7 @@ var builtinPromptDigestAnchors = map[string]string{
 	// 白名单同步收口）——有意识的提示词行为变更，锚点随之更新（2026-11-05）。
 	"planner":   "4d1f7ca0282c577f09106f1e8c95b83b3aae03bacfb7dca722d4a7aeb0b84a42", // F1 许愿纪律（方案 v10 §12）：planner 提示词加预测字段与可证伪许愿段——有意识的变更，锚点随之更新（2026-11-11）。
 	"mainagent": "12bb69ee0886c4fb9beb936d882021a91104860f1da69a5e3eda3d9e345cd399",
-	"worker":    "80fbb1c610dd57e266c20b9145793339eee540b809f6db8f5336261b45879f08",
+	"worker":    "cef1335d46d712c40de68a42e4c2bb0b8e5b190e2ba5ef37f978c619caf29aba", // hotfix5：rotate_task_proxy 改为直接调用、禁止 ExecuteExtraTool 包装——有意识的误路由修复，锚点随之更新（2026-12-02）。
 	"auto":      "b2a71b82243607337b19f0642317fed88c144d536412d80eaaf90807f2905a1d",
 	"pentest":   "a54bd5713b1c121d0f2ff3a72e0304820b1368c4b4b8159d5d651895663ac652",
 }

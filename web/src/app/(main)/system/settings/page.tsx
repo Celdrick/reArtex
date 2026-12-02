@@ -40,6 +40,9 @@ export default function SystemSettingsPage() {
   const [savingProxy, setSavingProxy] = React.useState(false);
   const [globalProxyInput, setGlobalProxyInput] = React.useState("");
   const [savingGlobalProxy, setSavingGlobalProxy] = React.useState(false);
+  // hotfix5：录制代理 CONNECT 追加端口白名单（默认恒放 443，逗号分隔）。
+  const [egressPortsInput, setEgressPortsInput] = React.useState("");
+  const [savingEgressPorts, setSavingEgressPorts] = React.useState(false);
   // 任务级代理轮换（WAF 出口池）：地址明文回显、令牌只回布尔位、上限正整数。
   const [proxyRotateEnabled, setProxyRotateEnabled] = React.useState(true);
   const [proxyBaseURLInput, setProxyBaseURLInput] = React.useState("");
@@ -74,6 +77,7 @@ export default function SystemSettingsPage() {
     setTavilyKeySet(!!s.tavily_key_set);
     setProxyInput(s.web_search_proxy ?? "");
     setGlobalProxyInput(s.global_proxy ?? "");
+    setEgressPortsInput(s.egress_allowed_ports ?? "");
     setPyInterp(s.python_interpreter ?? "");
     setWorkers(String(s.workers ?? 3));
     setInjectPlanner(s.constraints_inject_planner !== false);
@@ -259,6 +263,18 @@ export default function SystemSettingsPage() {
       })
       .catch((e) => toast.error("保存失败：" + (e as Error).message))
       .finally(() => setSavingGlobalProxy(false));
+  };
+
+  const saveEgressPorts = () => {
+    setSavingEgressPorts(true);
+    api
+      .setSettings({ egress_allowed_ports: egressPortsInput.trim() })
+      .then((s) => {
+        apply(s);
+        toast.success(egressPortsInput.trim() ? "已保存出网端口白名单" : "已清除追加端口（仅默认 443）");
+      })
+      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .finally(() => setSavingEgressPorts(false));
   };
 
   // ---- 任务级代理轮换（WAF 出口池）----
@@ -497,6 +513,43 @@ export default function SystemSettingsPage() {
             </div>
             <p className="text-muted-foreground text-xs">
               {globalProxyInput.trim() ? "已配置 · 所有目标流量经此代理出网" : "未配置 · 目标流量直连出网"}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlertIcon className="size-4" />
+              出网端口白名单
+            </CardTitle>
+            <CardDescription>
+              录制代理对 <code>CONNECT</code> 隧道默认只放行 <b>443</b>。任务出口轮换到非 443 端口的代理（如
+              <code>9091</code>）时，必须把该端口追加到此名单，否则代理会以 403 拒绝建连。多个端口用逗号分隔（1-65535）；
+              留空 = 仅 443。环回目标不受此名单限制。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            <Label htmlFor="egress-ports" className="text-sm font-normal text-muted-foreground">
+              追加允许端口
+            </Label>
+            <div className="flex items-center gap-2">
+              <Input
+                id="egress-ports"
+                autoComplete="off"
+                placeholder="9091, 8080（留空=仅默认 443）"
+                value={egressPortsInput}
+                disabled={!loaded || savingEgressPorts}
+                onChange={(e) => setEgressPortsInput(e.target.value)}
+              />
+              <Button type="button" onClick={saveEgressPorts} disabled={!loaded || savingEgressPorts}>
+                保存
+              </Button>
+            </div>
+            <p className="text-muted-foreground text-xs">
+              {egressPortsInput.trim()
+                ? `已配置 · 443 恒放行，另追加 ${egressPortsInput.trim()}`
+                : "未配置 · 仅放行默认 443"}
             </p>
           </CardContent>
         </Card>

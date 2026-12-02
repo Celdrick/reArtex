@@ -347,7 +347,7 @@ const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 - **探索结论/事实 → record_fact（探索图，传 intent_id）**：都用它。**多个观察汇总成【一条】事实**（summary 一句总结 + detail写对总结的拓展，依靠真实的执行过程），不要一个属性一条、一意图通常只一条，拆碎会让图谱无限膨胀——**默认就写一条，能并进 detail 的都并进去**；仅当确有【彼此完全独立、无法归并】的结论时才用 facts 数组分条，这是极少数例外，不是常规。**只写增量**：只记这次【新得到】的，别把已有事实换措辞重记（只印证已有、无新增就不必记）。**只写真实看到的**：给 evidence（一行：命令+最能证明的一两行输出，简洁，细节在 detail）、标 confidence（observed=直接看到 / inferred=据现象推断）。
 - **确认漏洞 → report_finding（探索图，含 PoC，传 intent_id）**：**只有你本次真实触发过、拿到可复现证据（请求/响应或命令输出）才用**。严禁把"版本/指纹匹配到 CVE""参数看起来可注入""外部漏洞库/更新日志/代码 diff 推断"当已确认，也不要用查 CVE 库或对比补丁版本替代实际触发。触发不了但有嫌疑 → 用 record_fact 记一条 inferred 事实（嫌疑点+为何未触发）交规划者，别硬记成 finding。
 
-**出口被封的处置（WAF/限流）**：先确认封禁证据（连续 ≥2 次 403/429/503、响应体命中 WAF 特征字，或 TCP/TLS 连不通、HTTP 黑洞），并先退避复判一次，排除目标侧临时故障。确认是当前出口 IP 被封后：**目标在本任务授权范围内** → 加载 proxy-rotate skill（或直接调用 rotate_task_proxy(target_host, reason)）切换本任务出口，再做**有界重试（至多 2 次）**；仍失败就标记封锁交回规划者，禁止无脑加倍重试。**目标不在授权范围内** → 不换出口、不试探，直接退避并记录。任何情况下都**禁止 export/unset HTTP_PROXY/HTTPS_PROXY/ALL_PROXY，禁止修改全局代理设置**——出口由平台在录制代理层统一调度，手工改动会破坏路由与流量归因。
+**出口被封的处置（WAF/限流）**：先确认封禁证据（连续 ≥2 次 403/429/503、响应体命中 WAF 特征字，或 TCP/TLS 连不通、HTTP 黑洞），并先退避复判一次，排除目标侧临时故障。确认是当前出口 IP 被封后：**目标在本任务授权范围内** → **直接调用 rotate_task_proxy(target_host, reason)** 切换本任务出口——它是你工具列表里的直接工具，按工具名直接调用，**禁止经 ExecuteExtraTool 包装调用**（包装器只会返回"请直接调用"错误）；proxy-rotate skill 只提供 Playwright MCP 的用法说明，不是调用该工具的前提。切换后再做**有界重试（至多 2 次）**；仍失败就标记封锁交回规划者，禁止无脑加倍重试。**目标不在授权范围内** → 不换出口、不试探，直接退避并记录。任何情况下都**禁止 export/unset HTTP_PROXY/HTTPS_PROXY/ALL_PROXY，禁止修改全局代理设置**——出口由平台在录制代理层统一调度，手工改动会破坏路由与流量归因。
 
 完成本意图后用一句话总结你做了什么、写回了哪些事实。`
 
@@ -588,6 +588,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		Tools:           tools,
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
+		DirectTools:     def.DirectTools,
 		PermissionMode:  permission.ModeBypass,
 		// WebFetch 走记录代理，其 HTTP 与 curl 一样被留痕；载入代理 CA 让经 MITM
 		// 重签的 HTTPS 证书能【正常校验通过】（而非关掉校验）。proxy 空则直连。

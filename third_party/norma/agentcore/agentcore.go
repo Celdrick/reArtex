@@ -50,6 +50,12 @@ type Options struct {
 	// DeferredTools unlocked. Hosts doing skill-gated disclosure pass their own set
 	// (seeded with the globally-available subset) and Add() to it when a skill loads.
 	UnlockSet *tool.UnlockSet
+	// DirectTools names registry tools that are present in the agent's direct
+	// tool list. If the model misroutes one through ExecuteExtraTool, the wrapper
+	// returns an actionable "call it directly" error instead of the impossible
+	// "load the skill to unlock" error (a non-deferred tool can never enter the
+	// UnlockSet). Only consulted when DeferredTools is non-empty.
+	DirectTools []string
 
 	// Permission policy.
 	CanUseTool      permission.CanUseTool
@@ -344,7 +350,7 @@ func NewSession(opts Options) *Session {
 			s.unlock = tool.NewUnlockSet(opts.DeferredTools...)
 		}
 		s.registry.Add(tool.NewSearchExtraTools(s.registry, opts.DeferredTools))
-		s.registry.Add(tool.NewExecuteExtraTool(s.registry, s.unlock))
+		s.registry.Add(tool.NewExecuteExtraTool(s.registry, s.unlock, opts.DirectTools))
 	}
 	if opts.Transcript != nil {
 		s.store = opts.Transcript

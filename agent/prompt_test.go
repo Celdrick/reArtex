@@ -81,14 +81,16 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	}
 }
 
-// TestWorkerPromptRotationRule 钉住 hotfix4：worker 默认提示词必须携带 WAF/出口
-// IP 轮换纪律（先取证退避、范围内才轮换、有界重试 ≤2、不碰全局代理），与 recon
-// 模板的「先退避」规则同向不矛盾；种子模板与运行时组装结果都要带上。
+// TestWorkerPromptRotationRule 钉住 hotfix4/hotfix5：worker 默认提示词必须携带
+// WAF/出口 IP 轮换纪律（先取证退避、范围内才轮换、有界重试 ≤2、不碰全局代理），
+// hotfix5 起明确 rotate_task_proxy 是直接工具、按名调用且禁止经
+// ExecuteExtraTool 包装（模型把直接工具塞进包装器是任务 13 的真实误路由）；
+// 种子模板与运行时组装结果都要带上。
 func TestWorkerPromptRotationRule(t *testing.T) {
 	required := []string{
 		"出口被封的处置（WAF/限流）",
-		"proxy-rotate",
-		"rotate_task_proxy(target_host, reason)",
+		"直接调用 rotate_task_proxy(target_host, reason)",
+		"禁止经 ExecuteExtraTool 包装调用",
 		"有界重试（至多 2 次）",
 		"禁止 export/unset HTTP_PROXY/HTTPS_PROXY/ALL_PROXY",
 		"禁止修改全局代理设置",

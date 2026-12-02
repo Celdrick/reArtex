@@ -38,7 +38,7 @@ const (
 	// 为什么同时钉字节数与摘要：字节数是最直观的「变没变」的读数，摘要钉住
 	// 「变的是哪几个字节」。两个一起看，才分得清「改了一个错别字」与「重写了
 	// 整段铁律」—— 后者是要审的，前者也要审，只是严重程度不同。
-	workerPromptGoldenBytes = 3509 // hotfix4：追加 WAF/限流出口轮换处置段（与 SoD 无关，人工确认后更新）
+	workerPromptGoldenBytes = 3752 // hotfix5：出口轮换段改为「直接调用 rotate_task_proxy、禁止 ExecuteExtraTool 包装」（与 SoD 无关，人工确认后更新）
 
 	// workerPromptGoldenDigest 是同一份正文的黄金 SHA-256。
 	//
@@ -48,7 +48,7 @@ const (
 	//
 	// 真要改 worker 提示词时，先人工确认「这次改动与 SoD 无关」，再更新这里的
 	// 摘要；不许为了让测试变绿而更新它。
-	workerPromptGoldenDigest = "83f89a95c644b83e91146e934ab0b4342e46390836d07415b6aafbfd57f63aa7" // hotfix4：同正文的新摘要（WAF 轮换规则，与 SoD 无关）
+	workerPromptGoldenDigest = "cef1335d46d712c40de68a42e4c2bb0b8e5b190e2ba5ef37f978c619caf29aba" // hotfix5：同正文的新摘要（误路由提示词修复，与 SoD 无关）
 )
 
 // TestSoDWorkerPromptUnchanged 断言 worker 的内置提示词正文一个字节都没变。

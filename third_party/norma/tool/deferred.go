@@ -24,6 +24,43 @@ const (
 	ExecuteExtraToolName = "ExecuteExtraTool"
 )
 
+// Wrapper-level rejection markers for ExecuteExtraTool. In both cases the named
+// inner tool never executes: the call is a routing mistake (a direct tool sent
+// through the deferred wrapper) or a locked deferred tool. Hosts classify these
+// via IsExecuteExtraToolRejection so they are excluded from tool-failure
+// accounting (circuit breakers, reliability stats) while still surfacing to the
+// model as error results.
+const (
+	directAvailableRejectionMarker = "is directly available in your tool list"
+	notUnlockedRejectionMarker     = "is not unlocked in this session"
+)
+
+// DirectToolRejection builds the error text for a tool that already sits in the
+// agent's direct tool list but was invoked through the deferred wrapper. The
+// message tells the model to call the tool by its own name.
+func DirectToolRejection(name string) string {
+	return fmt.Sprintf("Error: tool %s %s — call %s directly; %s is only for deferred/MCP tools discovered via %s.",
+		name, directAvailableRejectionMarker, name, ExecuteExtraToolName, SearchExtraToolsName)
+}
+
+// NotUnlockedRejection builds the error text for a deferred tool invoked before
+// the skill that unlocks it has been loaded.
+func NotUnlockedRejection(name string) string {
+	return fmt.Sprintf("Error: tool %s %s — load the skill that provides it first.", name, notUnlockedRejectionMarker)
+}
+
+// IsExecuteExtraToolRejection reports whether resultText is a wrapper-level
+// rejection produced by ExecuteExtraTool (direct-tool misroute or a deferred
+// tool still locked). No inner tool ran, so callers must not treat it as an
+// inner-tool failure.
+func IsExecuteExtraToolRejection(resultText string) bool {
+	if !strings.HasPrefix(resultText, "Error: tool ") {
+		return false
+	}
+	return strings.Contains(resultText, directAvailableRejectionMarker) ||
+		strings.Contains(resultText, notUnlockedRejectionMarker)
+}
+
 // UnlockSet is a session-scoped, concurrency-safe set of deferred-tool names that
 // are currently callable via ExecuteExtraTool. Globally-available deferred tools
 // are seeded at construction; skill-gated ones are added at runtime when their
@@ -218,7 +255,17 @@ func NewSearchExtraTools(reg *Registry, deferred []string) CoreTool {
 // the named tool from reg, but only if it is currently in the unlock set. Schema is
 // validated before the call. unlock may be nil (then every registry tool is
 // callable — no gating).
-func NewExecuteExtraTool(reg *Registry, unlock *UnlockSet) CoreTool {
+//
+// directTools names registry tools that are ALSO present in the agent's direct
+// tool list. Routing one of them through this wrapper is a model-side mistake:
+// the wrapper returns an actionable "call it directly" error instead of the
+// impossible "load the skill to unlock" error (the unlock set can never contain
+// a non-deferred tool). The wrapper never auto-invokes the inner tool.
+func NewExecuteExtraTool(reg *Registry, unlock *UnlockSet, directTools []string) CoreTool {
+	direct := make(map[string]bool, len(directTools))
+	for _, n := range directTools {
+		direct[n] = true
+	}
 	return Build(Spec{
 		Name: ExecuteExtraToolName,
 		Description: "Invoke a deferred tool discovered via " + SearchExtraToolsName +
@@ -255,9 +302,11 @@ func NewExecuteExtraTool(reg *Registry, unlock *UnlockSet) CoreTool {
 			if !ok {
 				return Errorf("Error: unknown tool " + args.ToolName), nil
 			}
+			if direct[args.ToolName] {
+				return Errorf(DirectToolRejection(args.ToolName)), nil
+			}
 			if unlock != nil && !unlock.Has(args.ToolName) {
-				return Errorf("Error: tool " + args.ToolName +
-					" is not unlocked in this session — load the skill that provides it first."), nil
+				return Errorf(NotUnlockedRejection(args.ToolName)), nil
 			}
 			params := args.Params
 			if len(params) == 0 {

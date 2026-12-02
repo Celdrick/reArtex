@@ -1248,6 +1248,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			return 0, fmt.Errorf("%s", b.String())
 		}
 	}
+	// hotfix5：规整预测工具名（ExecuteExtraTool 误路由 → 实际直接工具名），
+	// 下面的节点 payload 与 intent_predictions 镜像共用同一份规整结果。
+	it.PredictedTools = normalizePredictedTools(it.PredictedTools, it.PredictedActions)
 	payload := map[string]any{"summary": it.Summary}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors

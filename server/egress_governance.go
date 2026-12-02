@@ -12,7 +12,9 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -179,4 +181,33 @@ func egressAllowedPortsSource(pg *db.DB) func() []int {
 		at = time.Now().Add(egressPortsTTL)
 		return cached
 	}
+}
+
+// normalizeEgressAllowedPorts 是设置写接口的校验+归一入口（hotfix5）：
+//   - 空白输入 → ""（清空，只保留默认 443）；
+//   - 非空但全部 token 非法（非数字/越界）→ 报错，拒绝写入（避免用户以为
+//     配了白名单实则被静默丢弃，fail-loud）；
+//   - 合法输入 → 逗号连接的归一字符串（去重保序、丢弃非法 token）。
+//
+// netguard.ParseEgressAllowedPorts 与代理读侧用同一个解析器，写什么读什么
+// 口径一致；443 不写进存储（读侧恒放行，存了只是噪音）。
+func normalizeEgressAllowedPorts(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	ports := netguard.ParseEgressAllowedPorts(trimmed)
+	if len(ports) == 0 {
+		return "", fmt.Errorf("egress_allowed_ports 未解析出任何合法端口（1-65535，逗号/空白分隔）：%q", trimmed)
+	}
+	seen := make(map[int]bool, len(ports))
+	parts := make([]string, 0, len(ports))
+	for _, p := range ports {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		parts = append(parts, strconv.Itoa(p))
+	}
+	return strings.Join(parts, ","), nil
 }

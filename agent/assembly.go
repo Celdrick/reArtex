@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"runtime/debug"
+	"sort"
 
 	actool "github.com/Autumn-27/norma/tool"
 
@@ -18,11 +19,17 @@ import (
 // UnlockSkill unlocks a named skill's MCPs — hosts call it to rebuild the unlock set
 // from history on a resumed session (design doc C2).
 type DeferredInfo struct {
-	FindingGuidance string            // derived from the final permitted tools, including DB overrides
-	Deferred        []string          // all MCP tool names (schema withheld)
-	GlobalNames     []string          // MCP names to list in the system-prompt block
-	Unlock          *actool.UnlockSet // shared call-gate; nil when no MCP tools
-	UnlockSkill     func(skillName string)
+	FindingGuidance string   // derived from the final permitted tools, including DB overrides
+	Deferred        []string // all MCP tool names (schema withheld)
+	GlobalNames     []string // MCP names to list in the system-prompt block
+	// DirectTools names tools present in this agent's direct tool list. If the
+	// model misroutes one through ExecuteExtraTool, norma returns an actionable
+	// "call it directly" error instead of the impossible skill-unlock error (a
+	// non-deferred tool can never enter Unlock). Populated from the final
+	// assembled slice, so role filtering/DB bindings decide membership.
+	DirectTools []string
+	Unlock      *actool.UnlockSet // shared call-gate; nil when no MCP tools
+	UnlockSkill func(skillName string)
 }
 
 // ToolAugment, if set, returns the EXTRA tools an agent should see beyond its
@@ -79,6 +86,28 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	// P1 角色工具纪律（agent/roledispatch.go）：装配期主闸——白名单外工具在此
 	// 消失（模型不可见、系统提示不带其文档）。编译期常量，DB/settings 改不动。
 	out, def = filterToolsForRole(agentKey, out, def)
+	// Direct-tool set for the wrapper's misroute guard: every name in the final
+	// assembled slice minus the deferred names (whose schemas are withheld by
+	// design). Role filtering and DB bindings have already run, so membership
+	// matches exactly what this agent can call directly. Sorted for stable
+	// session construction and deterministic tests.
+	deferredSet := make(map[string]bool, len(def.Deferred))
+	for _, n := range def.Deferred {
+		deferredSet[n] = true
+	}
+	seenDirect := make(map[string]bool, len(out))
+	for _, t := range out {
+		if t == nil {
+			continue
+		}
+		name := t.Name()
+		if deferredSet[name] || seenDirect[name] {
+			continue
+		}
+		seenDirect[name] = true
+		def.DirectTools = append(def.DirectTools, name)
+	}
+	sort.Strings(def.DirectTools)
 	// 装饰顺序（由外到内）是刻意定的，不是随手写的：
 	//
 	//   enforceToolPolicy → guardPanic → 执行器 → 真实工具

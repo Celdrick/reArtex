@@ -609,6 +609,47 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	}
 }
 
+// directNameCache 缓存最近一次成功快照（60s TTL）：工具表变化不频繁，而
+// add_intent 是高频写路径，预测规整不能每次都回表。
+var directNameCache atomic.Value
+
+type cachedDirectNames struct {
+	names map[string]bool
+	at    time.Time
+}
+
+const directNameCacheTTL = 60 * time.Second
+
+// wireDirectToolNameLookup 注入 agent 包的「直接工具名」权威集合，供
+// predicted_tools 误路由规整（hotfix5）使用。来源是 DB 工具表：enabled 且
+// 非 deferred 的名字就是模型可按名直接调用的工具——host/内置工具全部在表里
+// 有行（host 工具播种 + 自定义工具注册），不需要另一份代码侧清单。
+// 读表失败沿用最近快照；从未成功则返回 nil，规整器自动退化为透传。
+func wireDirectToolNameLookup(pg *db.DB) {
+	agent.DirectToolNameLookup = func() map[string]bool {
+		if cached, _ := directNameCache.Load().(cachedDirectNames); cached.names != nil &&
+			time.Since(cached.at) < directNameCacheTTL {
+			return cached.names
+		}
+		rows, err := pg.ListTools()
+		if err != nil {
+			log.Printf("[tools] DirectToolNameLookup 读取工具表失败，沿用快照: %v", err)
+			if cached, _ := directNameCache.Load().(cachedDirectNames); cached.names != nil {
+				return cached.names
+			}
+			return nil
+		}
+		names := make(map[string]bool, len(rows))
+		for _, row := range rows {
+			if row.Enabled && !row.Deferred {
+				names[row.Key] = true
+			}
+		}
+		directNameCache.Store(cachedDirectNames{names: names, at: time.Now()})
+		return names
+	}
+}
+
 func contains(ss []string, v string) bool {
 	for _, s := range ss {
 		if s == v {

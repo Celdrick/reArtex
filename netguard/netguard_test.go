@@ -205,3 +205,54 @@ func TestCheckHostEscapeHatch(t *testing.T) {
 		t.Fatalf("逃生口应整体放开: %v", err)
 	}
 }
+
+// hotfix5：egress_allowed_ports 解析与 CONNECT 放行回归。9091 是任务 13
+// 代理目标端口——本地录制代理此前因不在白名单直接 403，这是连通性主因。
+func TestParseEgressAllowedPorts(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want []int
+	}{
+		{"nil on empty", "", nil},
+		{"single", "9091", []int{9091}},
+		{"multi separators", "9091, 8080\t8443\n9999;443", []int{9091, 8080, 8443, 9999, 443}},
+		{"bad tokens dropped", "9091,abc,0,65536,-7", []int{9091}},
+		{"all invalid", "abc;0;65536", nil},
+		{"repeated ports preserved", "9091 9091", []int{9091, 9091}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// 解析器按输入顺序返回，不做去重（写侧 normalizeEgressAllowedPorts 做）。
+			got := ParseEgressAllowedPorts(c.raw)
+			if len(got) != len(c.want) || (len(got) > 0 && got[0] != c.want[0]) {
+				t.Fatalf("ParseEgressAllowedPorts(%q) = %v, want %v", c.raw, got, c.want)
+			}
+			for i := range got {
+				if got[i] != c.want[i] {
+					t.Fatalf("ParseEgressAllowedPorts(%q) = %v, want %v", c.raw, got, c.want)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckConnectPortAllowListed9091(t *testing.T) {
+	// 默认只放 443；追加 9091 后，同目标同端口从拒绝变放行。
+	if ok, _, _ := CheckConnectPort("198.51.100.7", 9091, nil); ok {
+		t.Fatal("9091 未进白名单前必须拒绝")
+	}
+	if ok, _, reason := CheckConnectPort("198.51.100.7", 9091, []int{9091}); !ok {
+		t.Fatalf("9091 进白名单后必须放行，reason=%s", reason)
+	}
+	if ok, _, _ := CheckConnectPort("198.51.100.7", 443, nil); !ok {
+		t.Fatal("443 恒放行")
+	}
+	if ok, _, _ := CheckConnectPort("198.51.100.7", 8080, []int{9091}); ok {
+		t.Fatal("未列名端口仍须拒绝")
+	}
+	// 环回豁免与白名单是两条独立通道。
+	if ok, loop, _ := CheckConnectPort("127.0.0.1", 9999, nil); !ok || !loop {
+		t.Fatal("环回目标端口豁免")
+	}
+}
