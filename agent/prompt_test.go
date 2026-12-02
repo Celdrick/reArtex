@@ -80,3 +80,28 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 		t.Fatalf("worker without proxy must NOT inject trafficTool: %q", noProxy)
 	}
 }
+
+// TestWorkerPromptRotationRule 钉住 hotfix4：worker 默认提示词必须携带 WAF/出口
+// IP 轮换纪律（先取证退避、范围内才轮换、有界重试 ≤2、不碰全局代理），与 recon
+// 模板的「先退避」规则同向不矛盾；种子模板与运行时组装结果都要带上。
+func TestWorkerPromptRotationRule(t *testing.T) {
+	required := []string{
+		"出口被封的处置（WAF/限流）",
+		"proxy-rotate",
+		"rotate_task_proxy(target_host, reason)",
+		"有界重试（至多 2 次）",
+		"禁止 export/unset HTTP_PROXY/HTTPS_PROXY/ALL_PROXY",
+		"禁止修改全局代理设置",
+	}
+	for _, want := range required {
+		if !strings.Contains(workerDefaultTmpl, want) {
+			t.Fatalf("workerDefaultTmpl 缺少轮换规则片段 %q", want)
+		}
+	}
+	got := workerSystem("", "", "/data", "/run")
+	for _, want := range required {
+		if !strings.Contains(got, want) {
+			t.Fatalf("worker 系统提示词缺少轮换规则片段 %q", want)
+		}
+	}
+}

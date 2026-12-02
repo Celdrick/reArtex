@@ -984,6 +984,12 @@ export interface Settings {
   feishu_bridge_set?: boolean; // 共享口令已配置
   wecom_webhook_set?: boolean; // 企微群机器人 webhook 已配置（webhook 本身即凭据，永不回显）
   wecom_webhook_url?: string; // write-only：企微群机器人 webhook
+  // ---- 任务级代理轮换（WAF 出口池）----
+  proxy_rotate_enabled?: boolean; //  轮换总开关
+  proxy_provider_base_url?: string; // 供应商提取地址（明文回显，非凭据；服务端严格校验仅 http(s)）
+  proxy_provider_token_set?: boolean; // 令牌只回「已配置」布尔位，永不回显
+  proxy_provider_token?: string; // write-only：仅 PUT 时发送；""=清空，不发送=不变
+  proxy_rotate_max_per_task?: number; // 单任务成功轮换次数上限（正整数）
 }
 
 // ---- 自进化（RSI）可见面（0.15.41，只读：Amber 记忆库 + Veto 测评导出）----
@@ -1605,7 +1611,7 @@ export interface Tool {
   schema: Record<string, any>; // full JSON-Schema (object with properties)
   agents: string[]; // bound agent keys
   enabled: boolean;
-  kind?: "builtin" | "shell" | "command" | "script" | "http"; // 自定义工具类型
+  kind?: "builtin" | "host" | "shell" | "command" | "script" | "http"; // host=代码内置但在自定义页上架(Go 处理器)
   // biome-ignore lint/suspicious/noExplicitAny: 自定义工具执行规格结构开放
   exec?: Record<string, any>; // 自定义工具执行规格(kind!=builtin)
   deferred?: boolean; // schema 延迟(SearchExtraTools/ExecuteExtraTool)

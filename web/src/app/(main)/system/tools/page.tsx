@@ -386,15 +386,18 @@ export default function ToolsPage() {
   const customTools = tools.filter((t) => !t.system && matchTool(t));
   const allSystemCount = tools.filter((t) => t.system).length;
   const allCustomCount = tools.filter((t) => !t.system).length;
-  // clicking a built-in tool opens the binding drawer; a custom tool opens its full editor.
-  const openTool = (t: Tool) => (t.system ? setSelectedKey(t.key) : setCustomEdit(t));
+  // built-in and code-owned host tools (custom tab, kind=host) open the binding
+  // drawer (ToolEditor); only command/script/http/shell rows open CustomToolDialog.
+  const openTool = (t: Tool) => (t.system || t.kind === "host" ? setSelectedKey(t.key) : setCustomEdit(t));
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">工具</h1>
-          <p className="text-muted-foreground text-sm">系统工具的描述/绑定，以及自定义工具(command/script/http)</p>
+          <p className="text-muted-foreground text-sm">
+            系统工具的描述/绑定，以及自定义工具(host/shell/command/script/http)
+          </p>
         </div>
         <div className="relative w-64">
           <SearchIcon className="text-muted-foreground absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
@@ -447,8 +450,8 @@ export default function ToolsPage() {
                   <CardTitle>自定义工具</CardTitle>
                   <CardDescription>
                     {query.trim()
-                      ? `shell/command/script/http，${customTools.length} / ${allCustomCount} 个匹配，点击卡片编辑`
-                      : `shell(bash 声明) / command(命令) / script(Python) / http(API)，共 ${allCustomCount} 个，点击卡片编辑`}
+                      ? `host/shell/command/script/http，${customTools.length} / ${allCustomCount} 个匹配，点击卡片编辑`
+                      : `host(代码内置，仅描述/绑定/启用可改) / shell(bash 声明) / command(命令) / script(Python) / http(API)，共 ${allCustomCount} 个，点击卡片编辑`}
                   </CardDescription>
                 </div>
                 <Button size="sm" onClick={() => setCustomEdit("new")}>

@@ -880,6 +880,21 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
+	// code-owned host tools (custom tab, kind=host; executors live in Go):
+	// reset description/schema/default bindings while keeping system=false/host.
+	for _, t := range s.proxyRotateTools() {
+		if t.Name() != key {
+			continue
+		}
+		schema, _ := json.Marshal(t.InputSchema())
+		agents, _ := json.Marshal([]string{"pentest", "worker", "auto", "mainagent"})
+		if err := pg.UpsertHostToolForce(t.Name(), t.Description(), schema, agents); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
 	writeErr(w, 404, "非内置工具或不存在: "+key)
 }
 

@@ -67,9 +67,11 @@ func (d *DB) ProxyProviderBaseURL() string {
 	return strings.TrimSpace(v)
 }
 
-// SetProxyProviderBaseURL 校验并保存供应商提取地址（仅 http/https、必须带主机）。
-func (d *DB) SetProxyProviderBaseURL(raw string) error {
-	raw = strings.TrimSpace(raw)
+// validateProxyProviderBaseURL 把供应商提取地址收紧为「纯 http(s) 基址」：
+// 只允许 scheme://host[:port][/path]。查询串（?rid/uid 等）、userinfo、
+// fragment、opaque 形式与空主机一律拒绝——令牌类参数必须走加密的
+// proxy_provider_token 设置，杜绝把带令牌的完整提取 URL 粘进明文设置。
+func validateProxyProviderBaseURL(raw string) error {
 	if raw == "" {
 		return errors.New("供应商地址不能为空")
 	}
@@ -80,8 +82,30 @@ func (d *DB) SetProxyProviderBaseURL(raw string) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return errors.New("供应商地址需以 http:// 或 https:// 开头")
 	}
-	if u.Host == "" {
+	if u.Opaque != "" {
+		return errors.New("供应商地址不支持 opaque 形式，需为 http(s)://主机/路径")
+	}
+	if u.Host == "" || u.Hostname() == "" {
 		return errors.New("供应商地址缺少主机")
+	}
+	if u.User != nil {
+		return errors.New("供应商地址不允许携带 userinfo（账号口令请走加密令牌设置）")
+	}
+	if u.RawQuery != "" {
+		return errors.New("供应商地址不允许携带查询串（?rid/uid 等令牌参数请配置到加密的供应商令牌，不要粘进明文地址）")
+	}
+	if u.Fragment != "" {
+		return errors.New("供应商地址不允许携带 #fragment")
+	}
+	return nil
+}
+
+// SetProxyProviderBaseURL 校验并保存供应商提取地址（仅 http/https、必须带主机，
+// 拒绝查询串/userinfo/fragment/opaque，仅允许可选路径）。
+func (d *DB) SetProxyProviderBaseURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if err := validateProxyProviderBaseURL(raw); err != nil {
+		return err
 	}
 	return d.SetSetting(SettingProxyProviderBaseURL, raw)
 }

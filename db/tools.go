@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 )
 
 // Tool is one row of the built-in tool catalog. key + handler live in code; this
@@ -39,6 +40,84 @@ func (d *DB) SeedTool(key, desc string, schema, agents json.RawMessage) error {
 INSERT INTO tools(key, system, description, schema, agents, enabled)
 VALUES ($1, true, $2, $3, $4, true)
 ON CONFLICT (key) DO NOTHING`, key, desc, schema, agents)
+	return err
+}
+
+// hostToolKind marks code-owned host tools that are listed under 自定义工具
+// (system=false) while their executable handler stays in Go (hostTools()), not
+// in the command/script/http custom executor. exec carries the handler name so
+// the row's provenance is self-describing in the DB.
+const hostToolKind = "host"
+
+// hostToolExec is the exec spec of a kind=host row: it only names the Go handler
+// (equal to the tool key); the custom executor never runs it.
+func hostToolExec(key string) json.RawMessage {
+	b, _ := json.Marshal(map[string]string{"handler": key})
+	return b
+}
+
+// SeedHostTool registers a code-owned host tool (real Go handler supplied via
+// hostTools) on the CUSTOM side of the catalog: system=false + kind=host, so it
+// appears in the 自定义工具 tab and can be enabled/disabled and (un)bound per
+// agent from the UI/API, without being system-locked. First-insert only: an
+// existing row (operator-edited bindings/description) is never overwritten.
+func (d *DB) SeedHostTool(key, desc string, schema, agents json.RawMessage) error {
+	if len(schema) == 0 {
+		schema = json.RawMessage("{}")
+	}
+	if len(agents) == 0 {
+		agents = json.RawMessage("[]")
+	}
+	_, err := d.Exec(`
+INSERT INTO tools(key, system, description, schema, agents, enabled, kind, exec)
+VALUES ($1, false, $2, $3, $4, true, $5, $6)
+ON CONFLICT (key) DO NOTHING`,
+		key, desc, schema, agents, hostToolKind, hostToolExec(key))
+	return err
+}
+
+// AdoptHostTools moves the given keys onto the host-kind custom listing when
+// they still have the old system=true/builtin shape (one-time migration for
+// rows seeded before kind=host existed). Description/schema/agents/enabled are
+// preserved — only system/kind/exec move. Rows an installation no longer holds
+// in the builtin shape (already adopted, or re-created as another kind) are
+// left untouched.
+func (d *DB) AdoptHostTools(keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	_, err := d.Exec(`
+UPDATE tools
+SET system = false,
+    kind   = $2,
+    exec   = jsonb_build_object('handler', key)
+WHERE key = ANY($1) AND system = true AND kind = 'builtin'`,
+		keys, hostToolKind)
+	return err
+}
+
+// UpsertHostToolForce overwrites a host tool row with code defaults while
+// keeping its custom-listed identity (system=false, kind=host). Backs the
+// per-tool "恢复默认" action for host tools.
+func (d *DB) UpsertHostToolForce(key, desc string, schema, agents json.RawMessage) error {
+	if len(schema) == 0 {
+		schema = json.RawMessage("{}")
+	}
+	if len(agents) == 0 {
+		agents = json.RawMessage("[]")
+	}
+	_, err := d.Exec(`
+INSERT INTO tools(key, system, description, schema, agents, enabled, kind, exec)
+VALUES ($1, false, $2, $3, $4, true, $5, $6)
+ON CONFLICT (key) DO UPDATE
+  SET description = EXCLUDED.description,
+      schema      = EXCLUDED.schema,
+      agents      = EXCLUDED.agents,
+      enabled     = true,
+      system      = false,
+      kind        = EXCLUDED.kind,
+      exec        = EXCLUDED.exec`,
+		key, desc, schema, agents, hostToolKind, hostToolExec(key))
 	return err
 }
 
@@ -184,17 +263,30 @@ func (d *DB) UpdateCustomTool(t *Tool) error {
 	if len(agents) == 0 {
 		agents = json.RawMessage("[]")
 	}
-	_, err := d.Exec(`
+	ct, err := d.Exec(`
 UPDATE tools SET description=$2, schema=$3, agents=$4, enabled=$5, kind=$6, exec=$7, deferred=$8
-WHERE key=$1 AND system=false`,
+WHERE key=$1 AND system=false AND kind <> 'host'`,
 		t.Key, t.Description, schema, agents, t.Enabled, t.Kind, exec, t.Deferred)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := ct.RowsAffected(); n == 0 {
+		return fmt.Errorf("自定义工具不存在或为代码内置 host 工具，禁止通过自定义接口修改: %s", t.Key)
+	}
+	return nil
 }
 
-// DeleteCustomTool removes a custom tool (system=false only; built-ins protected).
+// DeleteCustomTool removes a custom tool (system=false only; built-ins and
+// code-owned host tools are protected).
 func (d *DB) DeleteCustomTool(key string) error {
-	_, err := d.Exec(`DELETE FROM tools WHERE key=$1 AND system=false`, key)
-	return err
+	ct, err := d.Exec(`DELETE FROM tools WHERE key=$1 AND system=false AND kind <> 'host'`, key)
+	if err != nil {
+		return err
+	}
+	if n, _ := ct.RowsAffected(); n == 0 {
+		return fmt.Errorf("自定义工具不存在或为代码内置 host 工具，禁止删除: %s", key)
+	}
+	return nil
 }
 
 // ListCustomTools returns only the user-defined (system=false) tools.

@@ -16,6 +16,14 @@ func openTestDB(t *testing.T) *DB {
 	t.Helper()
 	dsn := os.Getenv("ARTEX_PG_DSN")
 	if dsn == "" {
+		// 顺序坑：DSN() 读入后会 Unsetenv（见 db.go 抹除注释），同进程里先跑的
+		// testDSN 用例会让后跑的 openTestDB 读不到环境变量。此时 DSN() 直接返回
+		// 进程内缓存（即 TestMain 派生库的 DSN）；真没配库时 DSN() 仍报错 → 照旧跳过。
+		if cached, _, err := DSN(); err == nil {
+			dsn = cached
+		}
+	}
+	if dsn == "" {
 		t.Skip("无测试库（ARTEX_PG_DSN 未设置）")
 	}
 	d, err := Open(dsn)

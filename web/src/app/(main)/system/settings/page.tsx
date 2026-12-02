@@ -2,7 +2,15 @@
 
 import * as React from "react";
 
-import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
+import {
+  CpuIcon,
+  FlaskConicalIcon,
+  KeyboardIcon,
+  RadioTowerIcon,
+  SearchIcon,
+  ShieldAlertIcon,
+  ShuffleIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { EgressGovernanceNotice } from "@/components/egress-governance-notice";
@@ -32,6 +40,15 @@ export default function SystemSettingsPage() {
   const [savingProxy, setSavingProxy] = React.useState(false);
   const [globalProxyInput, setGlobalProxyInput] = React.useState("");
   const [savingGlobalProxy, setSavingGlobalProxy] = React.useState(false);
+  // 任务级代理轮换（WAF 出口池）：地址明文回显、令牌只回布尔位、上限正整数。
+  const [proxyRotateEnabled, setProxyRotateEnabled] = React.useState(true);
+  const [proxyBaseURLInput, setProxyBaseURLInput] = React.useState("");
+  const [savingProxyBaseURL, setSavingProxyBaseURL] = React.useState(false);
+  const [proxyTokenInput, setProxyTokenInput] = React.useState("");
+  const [savingProxyToken, setSavingProxyToken] = React.useState(false);
+  const [proxyTokenSet, setProxyTokenSet] = React.useState(false);
+  const [proxyMaxInput, setProxyMaxInput] = React.useState("5");
+  const [savingProxyMax, setSavingProxyMax] = React.useState(false);
   const [testing, setTesting] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
@@ -62,6 +79,10 @@ export default function SystemSettingsPage() {
     setInjectPlanner(s.constraints_inject_planner !== false);
     setInjectWorker(s.constraints_inject_worker !== false);
     setNoaCompaction(!!s.noa_compaction);
+    setProxyRotateEnabled(s.proxy_rotate_enabled !== false);
+    setProxyBaseURLInput(s.proxy_provider_base_url ?? "");
+    setProxyTokenSet(!!s.proxy_provider_token_set);
+    setProxyMaxInput(String(s.proxy_rotate_max_per_task ?? 5));
   }, []);
 
   const saveWorkers = () => {
@@ -240,6 +261,92 @@ export default function SystemSettingsPage() {
       .finally(() => setSavingGlobalProxy(false));
   };
 
+  // ---- 任务级代理轮换（WAF 出口池）----
+  const toggleProxyRotate = (v: boolean) => {
+    setProxyRotateEnabled(v); // optimistic
+    api
+      .setSettings({ proxy_rotate_enabled: v })
+      .then(apply)
+      .catch((e) => {
+        setProxyRotateEnabled(!v);
+        toast.error("保存失败：" + (e as Error).message);
+      });
+  };
+
+  const saveProxyBaseURL = () => {
+    const url = proxyBaseURLInput.trim();
+    if (!url) {
+      toast.error("供应商地址不能为空（未配置时使用内置默认地址）");
+      return;
+    }
+    setSavingProxyBaseURL(true);
+    api
+      .setSettings({ proxy_provider_base_url: url })
+      .then((s) => {
+        apply(s);
+        toast.success("已保存供应商提取地址");
+      })
+      .catch((e) => {
+        toast.error("保存失败：" + (e as Error).message);
+        api
+          .settings()
+          .then(apply)
+          .catch(() => undefined); // 回滚表单到已存值
+      })
+      .finally(() => setSavingProxyBaseURL(false));
+  };
+
+  const saveProxyToken = () => {
+    if (!proxyTokenInput) {
+      toast.error("请输入要保存的令牌（清空请用「清除令牌」按钮）");
+      return;
+    }
+    setSavingProxyToken(true);
+    api
+      .setSettings({ proxy_provider_token: proxyTokenInput })
+      .then((s) => {
+        apply(s);
+        setProxyTokenInput("");
+        toast.success("已加密保存供应商令牌");
+      })
+      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .finally(() => setSavingProxyToken(false));
+  };
+
+  const clearProxyToken = () => {
+    setSavingProxyToken(true);
+    api
+      .setSettings({ proxy_provider_token: "" })
+      .then((s) => {
+        apply(s);
+        setProxyTokenInput("");
+        toast.success("已清除供应商令牌");
+      })
+      .catch((e) => toast.error("清除失败：" + (e as Error).message))
+      .finally(() => setSavingProxyToken(false));
+  };
+
+  const saveProxyMax = () => {
+    const n = Number(proxyMaxInput);
+    if (!Number.isInteger(n) || n <= 0) {
+      toast.error("单任务轮换上限必须是大于 0 的整数");
+      return;
+    }
+    if (n > 50) {
+      toast.error("单任务轮换上限不能超过 50");
+      return;
+    }
+    setSavingProxyMax(true);
+    api
+      .setSettings({ proxy_rotate_max_per_task: n })
+      .then((s) => {
+        apply(s);
+        toast.success("已保存单任务轮换上限");
+      })
+      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .finally(() => setSavingProxyMax(false));
+  };
+
   // Run a real "test" search ("test") against the CURRENT form values (backend +
   // proxy + entered key), falling back to saved values server-side. Toasts result.
   const runTest = () => {
@@ -391,6 +498,123 @@ export default function SystemSettingsPage() {
             <p className="text-muted-foreground text-xs">
               {globalProxyInput.trim() ? "已配置 · 所有目标流量经此代理出网" : "未配置 · 目标流量直连出网"}
             </p>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShuffleIcon className="size-4" />
+              代理轮换（WAF 出口池）
+            </CardTitle>
+            <CardDescription>
+              任务级出口轮换：Worker 发现当前出口被目标 WAF/限流封禁（多次 403/429/503、TLS 重置或黑洞）时，可调用
+              <code> rotate_task_proxy </code>
+              向供应商提取新出口、体检后绑定到当前任务；其它任务与全局代理不受影响。仅在目标属于任务授权范围时生效。
+              <br />
+              配置项热读、即时生效，无需重建 Agent。地址与上限明文回显；<b>令牌只回「是否已配置」，永不回显明文</b>
+              （AES-256-GCM 加密落库，需先配置加密主密钥）。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <p className="text-muted-foreground text-xs">
+              进程级环境变量不在本页：<code>ARTEX_MASTER_KEY_FILE</code>（密钥文件 <code>secrets/master.key</code>，经
+              docker-compose.override.yml 只读挂载）、<code>AMBER_*_TOKEN</code>（secrets/amber.env）、PG DSN（compose
+              secret <code>secrets/pg_dsn</code>）与根目录 <code>.env</code>{" "}
+              的部署变量，改动后需重启容器；本页主密钥卡片只展示其状态。
+              <b>代理供应商令牌是本页的加密设置（AES-256-GCM），不是环境变量。</b>
+            </p>
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="proxy-rotate-enabled" className="text-sm font-normal text-muted-foreground">
+                {proxyRotateEnabled ? "已开启 · 封禁后允许任务级换出口" : "已关闭 · rotate_task_proxy 策略拒绝"}
+              </Label>
+              <Switch
+                id="proxy-rotate-enabled"
+                checked={proxyRotateEnabled}
+                disabled={!loaded}
+                onCheckedChange={toggleProxyRotate}
+              />
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="proxy-provider-url" className="text-sm font-normal text-muted-foreground">
+                供应商提取地址（仅 http/https，不带查询串/userinfo/fragment；令牌走下方加密字段）
+              </Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="proxy-provider-url"
+                  autoComplete="off"
+                  placeholder="http://bapi.51daili.com/getapi2（留空保存将被拒绝；未配置时用内置默认）"
+                  value={proxyBaseURLInput}
+                  disabled={!loaded || savingProxyBaseURL}
+                  onChange={(e) => setProxyBaseURLInput(e.target.value)}
+                />
+                <Button type="button" onClick={saveProxyBaseURL} disabled={!loaded || savingProxyBaseURL}>
+                  保存
+                </Button>
+              </div>
+              <p className="text-muted-foreground text-xs">当前生效：{proxyBaseURLInput || "（内置默认地址）"}</p>
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="proxy-provider-token" className="text-sm font-normal text-muted-foreground">
+                供应商令牌 / 提取查询参数（write-only，只在保存时发送；留空点保存不会改动已存值）
+              </Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="proxy-provider-token"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={proxyTokenSet ? "已配置 · 输入新令牌覆盖" : "未配置 · 输入令牌后保存"}
+                  value={proxyTokenInput}
+                  disabled={!loaded || savingProxyToken}
+                  onChange={(e) => setProxyTokenInput(e.target.value)}
+                />
+                <Button type="button" onClick={saveProxyToken} disabled={!loaded || savingProxyToken}>
+                  保存令牌
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={clearProxyToken}
+                  disabled={!loaded || savingProxyToken || !proxyTokenSet}
+                >
+                  清除令牌
+                </Button>
+              </div>
+              <p className="text-muted-foreground text-xs">
+                {proxyTokenSet ? "令牌已配置（token_set=true，明文不回显）" : "令牌未配置（token_set=false）"}
+              </p>
+              <p className="text-muted-foreground text-xs">
+                可直接粘贴完整查询串：
+                <code>
+                  packid=…&amp;time=…&amp;qty=…&amp;port=…&amp;format=txt&amp;dt=…&amp;dtc=…&amp;rid=…&amp;uid=…
+                </code>
+                （即完整提取 URL 中 <code>?</code> 之后的部分）。保存后由服务端加密并在调用供应商时自动拼到地址后；base
+                URL 必须保持无查询串/userinfo/fragment。
+              </p>
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="proxy-rotate-max" className="text-sm font-normal text-muted-foreground">
+                单任务成功轮换上限（正整数，最大 50；clear_task_proxy 不重置计数）
+              </Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="proxy-rotate-max"
+                  type="number"
+                  min={1}
+                  max={50}
+                  className="w-40"
+                  value={proxyMaxInput}
+                  disabled={!loaded || savingProxyMax}
+                  onChange={(e) => setProxyMaxInput(e.target.value)}
+                />
+                <Button type="button" onClick={saveProxyMax} disabled={!loaded || savingProxyMax}>
+                  保存
+                </Button>
+              </div>
+            </div>
           </CardContent>
         </Card>
 

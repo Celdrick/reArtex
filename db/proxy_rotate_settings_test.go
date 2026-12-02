@@ -120,3 +120,67 @@ func TestProxyRotateMaxClampAndBaseURLValidation(t *testing.T) {
 		t.Fatalf("读回地址 = %q，期望 %q", got, mock)
 	}
 }
+
+// TestProxyProviderBaseURLStrictValidation 钉住 hotfix4 的收紧规则：供应商地址
+// 只接受 scheme://host[:port][/path]，查询串（?rid/uid 等令牌参数）、userinfo、
+// fragment、opaque、空主机一律拒绝；纯函数用例不依赖测试库。
+func TestProxyProviderBaseURLStrictValidation(t *testing.T) {
+	valid := []string{
+		"http://bapi.51daili.com/getapi2",
+		"https://bapi.51daili.com/getapi2",
+		"http://bapi.51daili.com/getapi2/v2",
+		"http://bapi.51daili.com:8080/",
+		"http://bapi.51daili.com",
+		"http://127.0.0.1:18082/getapi2",
+	}
+	for _, raw := range valid {
+		if err := validateProxyProviderBaseURL(raw); err != nil {
+			t.Fatalf("合法地址 %q 被拒绝: %v", raw, err)
+		}
+	}
+	invalid := map[string]string{
+		"空串":        "",
+		"查询串带令牌参数":  "http://bapi.51daili.com/getapi2?rid=x&uid=1",
+		"userinfo": "https://user:pass@bapi.51daili.com/getapi2",
+		"fragment": "http://bapi.51daili.com/getapi2#frag",
+		"opaque":   "http:opaque-not-a-host",
+		"空主机":      "http:///getapi2",
+		"非http(s)": "ftp://bapi.51daili.com/getapi2",
+		"裸文本":      "not-a-url",
+	}
+	for name, raw := range invalid {
+		if err := validateProxyProviderBaseURL(raw); err == nil {
+			t.Fatalf("%s: %q 必须被拒绝", name, raw)
+		}
+	}
+}
+
+// TestProxyProviderBaseURLRejectLeavesSettingUntouched 钉住 API 语义：非法 PUT
+// 返回错误且库中既有合法值保持不变（无部分写入，PUT 处理器据此回 400）。
+func TestProxyProviderBaseURLRejectLeavesSettingUntouched(t *testing.T) {
+	d := openTestDB(t)
+	const valid = "http://127.0.0.1:18082/getapi2"
+	if err := d.SetProxyProviderBaseURL(valid); err != nil {
+		t.Fatalf("合法回环 mock 地址应接受: %v", err)
+	}
+	for _, bad := range []string{
+		"http://bapi.51daili.com/getapi2?rid=x",
+		"https://u:p@bapi.51daili.com/getapi2",
+		"http://bapi.51daili.com/getapi2#f",
+	} {
+		if err := d.SetProxyProviderBaseURL(bad); err == nil {
+			t.Fatalf("非法地址 %q 必须被拒绝", bad)
+		}
+		if got := d.ProxyProviderBaseURL(); got != valid {
+			t.Fatalf("拒绝 %q 后旧设置被改动：got %q want %q", bad, got, valid)
+		}
+	}
+	// 合法带路径地址可重新保存。
+	const reSave = "http://127.0.0.1:18082/getapi2/v3"
+	if err := d.SetProxyProviderBaseURL(reSave); err != nil {
+		t.Fatalf("合法带路径地址应可重新保存: %v", err)
+	}
+	if got := d.ProxyProviderBaseURL(); got != reSave {
+		t.Fatalf("读回地址 = %q，期望 %q", got, reSave)
+	}
+}

@@ -59,17 +59,37 @@ func (s *Server) proxyRotateTools() []actool.CoreTool {
 	}
 }
 
-// seedProxyRotateTools 播种轮换工具 + 默认绑定（pentest/worker/auto/mainagent：
-// 任务执行路径与会话驱动路径都可能在封 IP 后需要换出口）。
+// proxyRotateToolKeys lists the code-owned host tools in this module; the reset
+// endpoint and the one-time builtin→host adoption use it.
+func proxyRotateToolKeys() []string {
+	return []string{"rotate_task_proxy", "clear_task_proxy"}
+}
+
+// seedProxyRotateTools seeds the rotation tools on the CUSTOM side of the
+// catalog (system=false, kind=host): they show up under 自定义工具 and remain
+// fully editable (description/enable/agent bindings) without being
+// system-locked, while their executors stay in Go via hostTools().
+//
+// First-insert only (SeedHostTool), so operator-edited bindings are never
+// clobbered. Rows still in the pre-hotfix4 shape (system=true/builtin) are
+// adopted once, behind a refresh flag, preserving every other column.
 func (s *Server) seedProxyRotateTools() {
-	const refreshFlag = "proxy_rotate_tools_seed_v1"
+	const refreshFlag = "proxy_rotate_tools_seed_v2"
+	pg := s.m.PG()
 	bindings, _ := json.Marshal([]string{"pentest", "worker", "auto", "mainagent"})
 	for _, t := range s.proxyRotateTools() {
 		schema, _ := json.Marshal(t.InputSchema())
-		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
+		if err := pg.SeedHostTool(t.Name(), t.Description(), schema, bindings); err != nil {
+			log.Printf("[proxy-rotate] host 工具播种失败 %s: %v", t.Name(), err)
+		}
 	}
-	if v, _, _ := s.m.PG().GetSetting(refreshFlag); v != "true" {
-		_ = s.m.PG().SetSetting(refreshFlag, "true")
+	if v, _, _ := pg.GetSetting(refreshFlag); v != "true" {
+		// 迁移失败时不落刷新标记，下一次启动重试；成功后才标记。
+		if err := pg.AdoptHostTools(proxyRotateToolKeys()); err != nil {
+			log.Printf("[proxy-rotate] builtin→host 迁移失败（下次启动重试）: %v", err)
+		} else {
+			_ = pg.SetSetting(refreshFlag, "true")
+		}
 	}
 	agent.InvalidateAssembly()
 }

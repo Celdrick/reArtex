@@ -93,6 +93,10 @@ func (s *Server) pgUpdateCustomTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "只能编辑自定义工具")
 		return
 	}
+	if existing.Kind == "host" {
+		writeErr(w, 400, "host 工具由代码内置，只能在工具页编辑描述/绑定/启用，不能改类型或执行规格")
+		return
+	}
 	var req customToolReq
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -122,6 +126,12 @@ func (s *Server) pgDeleteCustomTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
+	// host 工具是代码内置的（Go 处理器在 hostTools），给一个明确的 4xx 而不是
+	// 让 DB 层的保护以 500 冒出来。
+	if cur, _ := pg.GetTool(key); cur != nil && !cur.System && cur.Kind == "host" {
+		writeErr(w, 400, "host 工具由代码内置，禁止删除")
+		return
+	}
 	if err := pg.DeleteCustomTool(key); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -249,6 +259,9 @@ func timeoutOr(ms, def int) time.Duration {
 // customTools builds CoreTools for every user-defined (system=false) tool row.
 // shell-kind tools are environment hints only — they surface in the Bash tool
 // description via ToolResolve and do NOT create callable tool entries here.
+// host-kind rows (e.g. rotate_task_proxy) are code-owned: their real handlers
+// are supplied by hostTools(), so building a custom executor here would shadow
+// the Go tool in the registry with a broken stub — they must be skipped.
 func (s *Server) customTools() ([]actool.CoreTool, error) {
 	rows, err := s.m.pg.ListCustomTools()
 	if err != nil {
@@ -258,6 +271,9 @@ func (s *Server) customTools() ([]actool.CoreTool, error) {
 	for _, t := range rows {
 		if t.Kind == "shell" {
 			continue // shell hints are handled by ToolResolve → Bash description
+		}
+		if t.Kind == "host" {
+			continue // 处理器在 hostTools()，禁止自定义执行器覆盖
 		}
 		out = append(out, s.buildCustomTool(t))
 	}
