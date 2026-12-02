@@ -1,0 +1,19 @@
+[Unit]
+Description=ARTEX native app (rootless, 127.0.0.1:8787 + proxy 8788)
+After=network.target artex-pg.service
+Requires=artex-pg.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/github/reArtex
+EnvironmentFile=%h/github/reArtex/secrets/native.env
+EnvironmentFile=-%h/github/reArtex/secrets/amber.env
+ExecStart=%h/github/reArtex/scripts/native-artex.sh _supervise
+Restart=on-failure
+RestartSec=5
+# Rootless hardening: loopback-only service, no privilege escalation.
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

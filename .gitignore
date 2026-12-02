@@ -84,3 +84,7 @@ veto_eval.egg-info/
 
 # reartex-cve-mcp 本地构建产物（源码入库，二进制不入库）
 /reartex-cve-mcp/reartex-cve-mcp
+
+# rootless native runtime (supervisor pid + logs), gitignored
+/run/
+/logs/

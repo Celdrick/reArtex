@@ -1,0 +1,14 @@
+[Unit]
+Description=ARTEX rootless PostgreSQL 18 cluster (127.0.0.1:5433)
+After=network.target
+
+[Service]
+Type=forking
+PIDFile=%h/.local/share/reartex-pg/postmaster.pid
+ExecStart=/usr/lib/postgresql/18/bin/pg_ctl -D %h/.local/share/reartex-pg -l %h/.local/share/reartex-pg/server.log -w start
+ExecStop=/usr/lib/postgresql/18/bin/pg_ctl -D %h/.local/share/reartex-pg -m fast -w stop
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
