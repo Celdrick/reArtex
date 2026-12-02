@@ -125,9 +125,32 @@ func IsLoopbackHost(host string) bool {
 // 判定是代码」的既有分层）。
 const EgressDefaultPort = 443
 
+// EgressAllPortsSentinel 是 egress_allowed_ports 的「放行全部目标端口」
+// 取值（归一化形式；写侧还接受别名 "*"）。命中时 CONNECT 端口闸门对
+// 1-65535 全部放行。它【只松端口面】：任务授权范围、ForbiddenIP/私网/
+// 环回策略、任务身份这些非端口判定仍照常执行，不会把录制代理变成开放中继。
+const EgressAllPortsSentinel = "all"
+
+// IsEgressAllPorts 报告存储值是否为「全端口放行」哨兵（大小写/首尾空白
+// 不敏感，同时接受 "*" 别名）。纯字符串判定，与数字端口解析严格分开。
+func IsEgressAllPorts(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case EgressAllPortsSentinel, "*":
+		return true
+	default:
+		return false
+	}
+}
+
 // ParseEgressAllowedPorts 解析 egress_allowed_ports（逗号/空白分隔的端口号，
 // 1-65535 之外的段丢弃）。空串/全非法 → nil。
+//
+// 全端口哨兵（"all"/"*"）是独立模式，不在此展开成 65535 个端口，返回 nil；
+// 调用方须先用 IsEgressAllPorts 识别，再走 CheckConnectPort 的 allowAll 分支。
 func ParseEgressAllowedPorts(raw string) []int {
+	if IsEgressAllPorts(raw) {
+		return nil
+	}
 	fields := strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == ';'
 	})
@@ -148,11 +171,19 @@ func ParseEgressAllowedPorts(raw string) []int {
 // CheckConnectPort 判定一次 CONNECT 隧道的目标端口（T6）。
 //
 // 规则：环回目标豁免（本机靶场是合法形态；loopback=true 由调用方自行登记）；
-// 443 恒放行；白名单 extra（settings egress_allowed_ports 追加）放行；其余拒绝。
-// 返回 (allowed, loopback, reason)。
-func CheckConnectPort(host string, port int, extra []int) (allowed bool, loopback bool, reason string) {
+// allowAll=true（设置 egress_allowed_ports=all）时，对 1-65535 全部放行，
+// 仅在端口面放开，其余安全判定在调用方的主机范围/IP 策略里照常生效；
+// 否则 443 恒放行、白名单 extra（settings egress_allowed_ports 追加）放行，
+// 其余拒绝。返回 (allowed, loopback, reason)。
+func CheckConnectPort(host string, port int, extra []int, allowAll bool) (allowed bool, loopback bool, reason string) {
 	if IsLoopbackHost(host) {
 		return true, true, "环回目标豁免端口白名单（已登记）"
+	}
+	// 全端口模式：只放松端口白名单这一面。主机授权范围、ForbiddenIP/私网/
+	// 环回策略与任务身份由 traffic 的 egressDecide / egressPolicy 独立执行，
+	// 这里的放行不绕过其中任何一条。
+	if allowAll && port >= 1 && port <= 65535 {
+		return true, false, ""
 	}
 	if port == EgressDefaultPort {
 		return true, false, ""
@@ -162,7 +193,7 @@ func CheckConnectPort(host string, port int, extra []int) (allowed bool, loopbac
 			return true, false, ""
 		}
 	}
-	return false, false, "CONNECT 目标端口不在白名单（默认 443，追加见 egress_allowed_ports）"
+	return false, false, "CONNECT 目标端口不在白名单（默认 443，追加见 egress_allowed_ports；设为 all 放行全部端口）"
 }
 
 // blockedIP 报告该 IP 是否属于本策略拒绝的地址段。

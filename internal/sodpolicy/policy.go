@@ -120,6 +120,13 @@ const (
 	// scope 行），缓存它等于拿过期状态放行。上限防的是缓存被撑爆。
 	NormalizerCacheMaxEntries = 512
 
+	// NormalizerTransientRetries 是规整器【瞬时】失败（unavailable / 空响应
+	// ErrNormalizerEmpty）在首轮之外的有界重试次数。硬形状 malformed（调错工具、
+	// 坏 JSON、缺字段）不重试——重试同一个坏输出不会变好，只会加倍延迟与上游
+	// 压力。1 次重试即「首轮 + 一次自愈机会」：覆盖上游抖动/空响应，又不会把
+	// 一次规整的最坏耗时放大到不可接受。任何失败最终仍 fail-closed 拒绝，绝不放行。
+	NormalizerTransientRetries = 1
+
 	// CircuitFailThreshold 是工具连续失败多少次后熔断开路。
 	//
 	// 5 次：单次失败（网络抖动、参数写错）不该把工具拉黑；连续 5 次说明这个

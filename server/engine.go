@@ -2253,7 +2253,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// nudges 有意建在 model_error 重跑循环之外:空转续跑的上限是「这条意图」的总量，
 	// 重跑一轮不该把额度清零重来。
 	hooks := steerHooks{
-		inner: WrapHookRunner(agent.NewLoopGuardRunner(t.Guard.Hooks(), agent.NewLoopGuard())),
+		inner: WrapHookRunner(agent.NewLoopGuardRunner(t.Guard.Hooks(), agent.NewLoopGuard()).WithRunCancel(workCancel)),
 		drain: func() (string, bool) {
 			msg, ok := e.drainSteer(iid)
 			if ok {
@@ -2331,6 +2331,22 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	var controlErr error
 	defer func() { completeWork(controlErr) }()
+	// LoopGuard 硬上限：本 run 因同一签名调用反复空转而自行取消了 work context。
+	// 意图落 blocked（人工介入 / rerun-blocked），不像 exhausted 那样被自动重新领取，
+	// 也不重开 frontier——空转方向换个 worker 原样重跑只会再空转一次。
+	if errors.Is(workCause, agent.AbortLoopGuardTerminal) {
+		iid := intent.ID
+		if err := t.Store.SetIntentBlockedReason(iid, db.IntentBlockedLoopGuard); err != nil {
+			log.Printf("[worker %s] task %s 意图 #%d loopguard 终态落库失败: %v", name, t.ID, iid, err)
+		} else {
+			e.settleEdgeCellOnIntentDone(t, iid, "blocked")
+		}
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", IsError: true, NodeID: &iid,
+			Summary: "意图 #" + strconv.FormatInt(iid, 10) + " 因重复调用空转达到硬上限，已转 blocked（loopguard 终止），请人工介入或更换路径后重跑"})
+		log.Printf("[worker %s] task %s 意图 #%d 因重复调用空转硬上限终止(blocked)", name, t.ID, iid)
+		e.touch(t.ID)
+		return true
+	}
 	if action == "pause" {
 		controlErr = transitionIntentState(t.Store, intent.ID, "running", "paused")
 		if controlErr != nil {

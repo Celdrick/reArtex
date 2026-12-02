@@ -327,3 +327,43 @@ func TestScopeHostInScopeAgreesWithScopedAssetIDs(t *testing.T) {
 		}
 	}
 }
+
+// TestNormalizeScopeHostAuthority 钉死 hotfix6 的连接权威提取（同 IP 误拒根因）：
+// 前导 ip/host[:port] 是唯一连接权威；端口清单、路径、"(Host header: ...)" 散文
+// 一律不得污染提取结果，括号里的虚拟主机更不得被当成范围目标加白。
+func TestNormalizeScopeHostAuthority(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		// task-13 实锤的三类失败串：范围里有 218.95.2.161/32（+ subdomain 行），
+		// 归一化后必须稳定得到该连接 IP。
+		{"ip_with_port_and_host_header", "218.95.2.161:9091 (Host header: *.71dj.com)", "218.95.2.161"},
+		{"ip_with_port_list_prose", "218.95.2.161 (ports: 80,443,3306,3389,6379)", "218.95.2.161"},
+		{"ip_with_slash_port_list", "218.95.2.161:80/443/8080/8888", "218.95.2.161"},
+		{"bare_ip", "218.95.2.161", "218.95.2.161"},
+		// Host header 里的 vhost 不得被提出来：连接目标仍是 IP，71dj.com 不进权威。
+		{"vhost_in_header_not_authority", "218.95.2.161 (Host header: app.71dj.com)", "218.95.2.161"},
+		// 常规归一化不能回退。
+		{"scheme_and_path", "https://API.Example.com:8443/path?x=1", "api.example.com"},
+		{"trailing_dot", "api.example.com.", "api.example.com"},
+		{"userinfo", "user:pass@api.example.com:8080/x", "api.example.com"},
+		{"uppercase_host_port", "API.EXAMPLE.COM:9000", "api.example.com"},
+		{"host_only_no_port", "api.example.com", "api.example.com"},
+		{"scheme_no_port", "http://api.example.com/y", "api.example.com"},
+		// 外部 vhost 作为【真实连接目标】时如实保留（范围判定那一层负责拒绝，
+		// 归一化不得把它改写成在范围内的东西）。
+		{"external_vhost_preserved", "71dj.com (ports: 80,443)", "71dj.com"},
+		{"external_host_port_preserved", "app.71dj.com:443", "app.71dj.com"},
+		{"external_ip_preserved", "8.8.8.8:53 (dns)", "8.8.8.8"},
+		{"empty", "   ", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeScopeHost(tc.raw); got != tc.want {
+				t.Fatalf("normalizeScopeHost(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

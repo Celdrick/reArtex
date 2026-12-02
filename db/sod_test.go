@@ -399,6 +399,52 @@ func TestToolCircuitRejectsUnknownState(t *testing.T) {
 	}
 }
 
+// TestToolCircuitTaskScopedKeysAreIndependent verifies the hotfix6 boundary
+// contract: the SoD layer namespaces breaker keys per task ("t<id>:<tool>",
+// global "g:<tool>"). Distinct keys must keep independent fail counters and
+// states, so one task burning a tool open never denies it to another task. The
+// literal key shape mirrors sod.circuitToolKey (db cannot import internal/sod).
+func TestToolCircuitTaskScopedKeysAreIndependent(t *testing.T) {
+	d := sodOpen(t)
+	task13, task14, global := "t13:Bash", "t14:Bash", "g:Bash"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM sod_tool_circuit WHERE tool_key = ANY($1)`,
+			[]string{task13, task14, global})
+	})
+
+	// Burn task 13's Bash to open; task 14 and the global namespace stay closed.
+	for range sodpolicy.CircuitFailThreshold {
+		if err := d.RecordToolCallOutcome(task13, true); err != nil {
+			t.Fatalf("record task13 failure: %v", err)
+		}
+	}
+	if st, _ := d.ToolCircuitState(task13); st != sodpolicy.CircuitOpen {
+		t.Fatalf("task13 Bash should be open, got %q", st)
+	}
+	for _, key := range []string{task14, global} {
+		st, err := d.ToolCircuitState(key)
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		if st != sodpolicy.CircuitClosed {
+			t.Fatalf("%s must stay closed when task13 burned the tool, got %q", key, st)
+		}
+	}
+
+	// A success on task 14's own key starts its independent counter at zero and
+	// does not touch task 13's open breaker.
+	if err := d.RecordToolCallOutcome(task14, false); err != nil {
+		t.Fatalf("record task14 success: %v", err)
+	}
+	var count13 int
+	if err := d.QueryRow(`SELECT fail_count FROM sod_tool_circuit WHERE tool_key=$1`, task13).Scan(&count13); err != nil {
+		t.Fatalf("read task13 count: %v", err)
+	}
+	if count13 != sodpolicy.CircuitFailThreshold {
+		t.Fatalf("task13 counter must be untouched (%d), got %d", sodpolicy.CircuitFailThreshold, count13)
+	}
+}
+
 // TestFindingReplayEvidenceColumnExists 断言 findings.replay_evidence_id 存在、
 // 默认空，且能读出资产归属。
 func TestFindingReplayEvidenceColumnExists(t *testing.T) {

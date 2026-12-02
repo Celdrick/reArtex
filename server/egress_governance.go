@@ -161,25 +161,31 @@ const egressPortsTTL = 10 * time.Second
 // egressAllowedPortsSource 产出录制代理的追加端口读取器（manager 装配时注入
 // traffic.SetEgressPortsSource）。带 TTL 缓存；读失败沿用上次结果（首次失败按
 // 空表 = 只默认白名单——fail-closed：配置读不出来时不放宽，宁可收敛）。
-func egressAllowedPortsSource(pg *db.DB) func() []int {
+func egressAllowedPortsSource(pg *db.DB) func() ([]int, bool) {
 	mu := sync.Mutex{}
 	var cached []int
+	var cachedAll bool
 	var at time.Time
-	return func() []int {
+	return func() ([]int, bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		if time.Now().Before(at) {
-			return cached
+			return cached, cachedAll
 		}
 		raw, ok, err := pg.GetSetting(EgressAllowedPortsSettingKey)
 		if err != nil || !ok {
-			// 读失败沿用旧值；旧值不存在则空表（只默认白名单）。
+			// 读失败沿用旧值；旧值不存在则空表（只默认白名单，fail-closed）。
 			at = time.Now().Add(egressPortsTTL)
-			return cached
+			return cached, cachedAll
 		}
-		cached = netguard.ParseEgressAllowedPorts(raw)
+		cachedAll = netguard.IsEgressAllPorts(raw)
+		if cachedAll {
+			cached = nil
+		} else {
+			cached = netguard.ParseEgressAllowedPorts(raw)
+		}
 		at = time.Now().Add(egressPortsTTL)
-		return cached
+		return cached, cachedAll
 	}
 }
 
@@ -196,9 +202,14 @@ func normalizeEgressAllowedPorts(raw string) (string, error) {
 	if trimmed == "" {
 		return "", nil
 	}
+	// 全端口哨兵优先：接受 "all"/"*"（大小写/空白不敏感），归一为规范 "all"。
+	// 与数字端口解析严格分开，绝不展开成 65535 个端口塞进存储。
+	if netguard.IsEgressAllPorts(trimmed) {
+		return netguard.EgressAllPortsSentinel, nil
+	}
 	ports := netguard.ParseEgressAllowedPorts(trimmed)
 	if len(ports) == 0 {
-		return "", fmt.Errorf("egress_allowed_ports 未解析出任何合法端口（1-65535，逗号/空白分隔）：%q", trimmed)
+		return "", fmt.Errorf("egress_allowed_ports 未解析出任何合法端口或哨兵 all（1-65535，逗号/空白分隔；all=全部）：%q", trimmed)
 	}
 	seen := make(map[int]bool, len(ports))
 	parts := make([]string, 0, len(ports))

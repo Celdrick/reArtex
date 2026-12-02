@@ -277,6 +277,23 @@ export default function SystemSettingsPage() {
       .finally(() => setSavingEgressPorts(false));
   };
 
+  // hotfix6：全端口放行开关。开启即把 egress_allowed_ports 置为哨兵 "all"
+  // （后端只松端口面，主机授权范围/ForbiddenIP/私网/环回/身份仍生效）；关闭
+  // 回到默认（仅 443 + 下方名单）。all 态直接由存储字符串派生，无需额外字段。
+  const egressAll = egressPortsInput.trim().toLowerCase() === "all";
+  const toggleEgressAll = (v: boolean) => {
+    const next = v ? "all" : "";
+    setSavingEgressPorts(true);
+    api
+      .setSettings({ egress_allowed_ports: next })
+      .then((s) => {
+        apply(s);
+        toast.success(v ? "已允许所有目标端口（仍受任务授权范围限制）" : "已关闭全端口放行（回到默认 443 + 名单）");
+      })
+      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .finally(() => setSavingEgressPorts(false));
+  };
+
   // ---- 任务级代理轮换（WAF 出口池）----
   const toggleProxyRotate = (v: boolean) => {
     setProxyRotateEnabled(v); // optimistic
@@ -529,9 +546,26 @@ export default function SystemSettingsPage() {
               留空 = 仅 443。环回目标不受此名单限制。
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-col gap-2">
+          <CardContent className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
+              <div className="flex flex-col gap-0.5">
+                <Label htmlFor="egress-all-ports" className="text-sm font-medium">
+                  允许所有目标端口（危险，仍受任务授权范围限制）
+                </Label>
+                <p className="text-muted-foreground text-xs">
+                  开启后 CONNECT 对 1-65535 全部放行（不再只限 443 + 名单）。主机授权范围、
+                  ForbiddenIP/私网/环回策略与任务身份仍然生效，不会变成开放中继。
+                </p>
+              </div>
+              <Switch
+                id="egress-all-ports"
+                checked={egressAll}
+                disabled={!loaded || savingEgressPorts}
+                onCheckedChange={toggleEgressAll}
+              />
+            </div>
             <Label htmlFor="egress-ports" className="text-sm font-normal text-muted-foreground">
-              追加允许端口
+              追加允许端口{egressAll ? "（全端口模式下不生效）" : ""}
             </Label>
             <div className="flex items-center gap-2">
               <Input
@@ -539,17 +573,23 @@ export default function SystemSettingsPage() {
                 autoComplete="off"
                 placeholder="9091, 8080（留空=仅默认 443）"
                 value={egressPortsInput}
-                disabled={!loaded || savingEgressPorts}
+                disabled={!loaded || savingEgressPorts || egressAll}
                 onChange={(e) => setEgressPortsInput(e.target.value)}
               />
-              <Button type="button" onClick={saveEgressPorts} disabled={!loaded || savingEgressPorts}>
+              <Button
+                type="button"
+                onClick={saveEgressPorts}
+                disabled={!loaded || savingEgressPorts || egressAll}
+              >
                 保存
               </Button>
             </div>
             <p className="text-muted-foreground text-xs">
-              {egressPortsInput.trim()
-                ? `已配置 · 443 恒放行，另追加 ${egressPortsInput.trim()}`
-                : "未配置 · 仅放行默认 443"}
+              {egressAll
+                ? "全端口模式 · 1-65535 放行（端口面），主机范围/IP 策略仍生效"
+                : egressPortsInput.trim()
+                  ? `已配置 · 443 恒放行，另追加 ${egressPortsInput.trim()}`
+                  : "未配置 · 仅放行默认 443"}
             </p>
           </CardContent>
         </Card>

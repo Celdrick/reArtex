@@ -51,6 +51,9 @@ var (
 		"Worker 已正常结束，引擎在 detachWork 中释放其 context 资源。这不是运行中断；若它出现在中断消息中，说明取消与收场事件发生了竞态")
 	AbortPausedRaceGuard = cause("paused_race_guard", "任务暂停期间拒绝启动新运行",
 		"任务处于暂停状态时，引擎拒绝发出新的执行 context，用于防止 claim 与暂停之间的竞态导致 Worker 继续启动；已领取的意图会退回 frontier")
+	// LoopGuard hard backstop (per-work, self-inflicted rather than user-driven).
+	AbortLoopGuardTerminal = cause("loopguard_terminal", "重复调用空转触发硬上限",
+		"LoopGuard 检测到同一签名的工具调用在本 run 内被拦截累计达到硬上限，判定执行陷入空转，主动终止本次运行；意图转为 blocked，需人工介入或更换路径（可经 rerun-blocked 重跑），不会自动重新领取")
 
 	// Main Agent and standalone conversation contexts.
 	AbortChatStoppedByUser = cause("chat_stopped_by_user", "用户停止了本轮对话",

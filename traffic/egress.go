@@ -309,20 +309,22 @@ func (t *Traffic) egressScope() EgressScope {
 // ---------- T6（方案 v10 §6 三期）：CONNECT 端口白名单 ----------
 
 // egressPortsHolder 装追加端口来源。指针容器为了能原子替换。
-type egressPortsHolder struct{ fn func() []int }
+// 返回值 (ports, allowAll)：allowAll=true 即设置哨兵 all，端口闸门对
+// 1-65535 全放行（ports 此时无意义）；否则按 443 + ports 白名单判定。
+type egressPortsHolder struct{ fn func() ([]int, bool) }
 
 // SetEgressPortsSource 注入 CONNECT 端口白名单的追加端口来源（宿主接线：读
-// settings egress_allowed_ports 的带缓存读取器）。nil/未注入 = 只默认白名单
-// （443）。判定本体在 netguard.CheckConnectPort。
-func (t *Traffic) SetEgressPortsSource(fn func() []int) {
+// settings egress_allowed_ports 的带缓存读取器，第二个返回值是全端口哨兵）。
+// nil/未注入 = 只默认白名单（443）。判定本体在 netguard.CheckConnectPort。
+func (t *Traffic) SetEgressPortsSource(fn func() ([]int, bool)) {
 	t.egressPorts.Store(&egressPortsHolder{fn: fn})
 }
 
-// egressPortsAllowed 取当前追加端口表（来源未注入 → nil）。
-func (t *Traffic) egressPortsAllowed() []int {
+// egressPortsAllowed 取当前追加端口表与全端口标记（来源未注入 → nil,false）。
+func (t *Traffic) egressPortsAllowed() ([]int, bool) {
 	holder := t.egressPorts.Load()
 	if holder == nil || holder.fn == nil {
-		return nil
+		return nil, false
 	}
 	return holder.fn()
 }
@@ -345,7 +347,8 @@ func (t *Traffic) connectPortGate(req *http.Request) (string, bool) {
 			port = 80
 		}
 	}
-	allowed, loopback, reason := netguard.CheckConnectPort(host, port, t.egressPortsAllowed())
+	ports, allowAll := t.egressPortsAllowed()
+	allowed, loopback, reason := netguard.CheckConnectPort(host, port, ports, allowAll)
 	if allowed && loopback {
 		// 环回豁免记登记行：放行，但这条豁免要可观测（排查「谁在打本机端口」）。
 		log.Printf("[traffic] CONNECT 环回豁免登记：%s:%d（端口白名单豁免，放行）", host, port)

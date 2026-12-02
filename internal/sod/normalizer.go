@@ -33,6 +33,12 @@ var (
 	// ErrNormalizerMalformed 规整器输出不合规：没调用工具 / 调错工具 / 入参不是
 	// 合法 JSON / 缺字段 / 动作类型无法解析。
 	ErrNormalizerMalformed = errors.New("意图规整输出不合规")
+	// ErrNormalizerEmpty 是 malformed 的一个【瞬时】子类：模型这一轮一个工具都
+	// 没调用（空响应 / 空 tool_use）。它仍属 malformed（errors.Is 成立，原因码
+	// 与拒绝语义不变），但与「调错工具 / 入参坏 JSON / 缺字段」这类硬形状不同，
+	// 空响应常由上游抖动或思考开关导致，重试一轮大概率自愈——链侧只对它和
+	// unavailable 做有界重试，硬形状不重试。
+	ErrNormalizerEmpty = fmt.Errorf("%w: 空响应", ErrNormalizerMalformed)
 )
 
 // NormalizerEvent 是规整器失败事件（方案 v9.2 §3.5-F3）：链侧经
@@ -284,7 +290,7 @@ func (n *Normalizer) normalizeInner(ctx context.Context, in NormalizeInput) (Nor
 
 	uses := acc.Message().ToolUses()
 	if len(uses) == 0 {
-		return NormalizerResult{}, acc, fmt.Errorf("%w: 模型没有调用 %s 工具", ErrNormalizerMalformed, n.schema.Name)
+		return NormalizerResult{}, acc, fmt.Errorf("%w: 模型没有调用 %s 工具", ErrNormalizerEmpty, n.schema.Name)
 	}
 	for _, u := range uses {
 		if u.Name != n.schema.Name {

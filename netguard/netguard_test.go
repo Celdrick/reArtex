@@ -239,20 +239,62 @@ func TestParseEgressAllowedPorts(t *testing.T) {
 
 func TestCheckConnectPortAllowListed9091(t *testing.T) {
 	// 默认只放 443；追加 9091 后，同目标同端口从拒绝变放行。
-	if ok, _, _ := CheckConnectPort("198.51.100.7", 9091, nil); ok {
+	if ok, _, _ := CheckConnectPort("198.51.100.7", 9091, nil, false); ok {
 		t.Fatal("9091 未进白名单前必须拒绝")
 	}
-	if ok, _, reason := CheckConnectPort("198.51.100.7", 9091, []int{9091}); !ok {
+	if ok, _, reason := CheckConnectPort("198.51.100.7", 9091, []int{9091}, false); !ok {
 		t.Fatalf("9091 进白名单后必须放行，reason=%s", reason)
 	}
-	if ok, _, _ := CheckConnectPort("198.51.100.7", 443, nil); !ok {
+	if ok, _, _ := CheckConnectPort("198.51.100.7", 443, nil, false); !ok {
 		t.Fatal("443 恒放行")
 	}
-	if ok, _, _ := CheckConnectPort("198.51.100.7", 8080, []int{9091}); ok {
+	if ok, _, _ := CheckConnectPort("198.51.100.7", 8080, []int{9091}, false); ok {
 		t.Fatal("未列名端口仍须拒绝")
 	}
 	// 环回豁免与白名单是两条独立通道。
-	if ok, loop, _ := CheckConnectPort("127.0.0.1", 9999, nil); !ok || !loop {
+	if ok, loop, _ := CheckConnectPort("127.0.0.1", 9999, nil, false); !ok || !loop {
 		t.Fatal("环回目标端口豁免")
+	}
+}
+
+// hotfix6：egress_allowed_ports=all 的全端口模式。端口闸门对 1-65535 全放行，
+// 但这一面的放开不触碰主机范围/IP 策略（那些在 traffic 层独立判定）。
+func TestIsEgressAllPortsSentinel(t *testing.T) {
+	yes := []string{"all", " all ", "ALL", "All", "*", " * "}
+	for _, raw := range yes {
+		if !IsEgressAllPorts(raw) {
+			t.Fatalf("IsEgressAllPorts(%q) 应为 true", raw)
+		}
+	}
+	no := []string{"", "9091", "all,443", "80", "al"}
+	for _, raw := range no {
+		if IsEgressAllPorts(raw) {
+			t.Fatalf("IsEgressAllPorts(%q) 应为 false", raw)
+		}
+	}
+	// 哨兵不展开成端口表：解析器返回 nil，由 allowAll 分支单独处理。
+	if got := ParseEgressAllowedPorts("all"); got != nil {
+		t.Fatalf("ParseEgressAllowedPorts(all) 必须为 nil，实际 %v", got)
+	}
+}
+
+func TestCheckConnectPortAllowAll(t *testing.T) {
+	// allow-all 放行任意非环回目标的任意合法端口（含 443/8080/9091/65535）。
+	for _, port := range []int{80, 443, 8080, 9091, 65535} {
+		if ok, loop, _ := CheckConnectPort("198.51.100.7", port, nil, true); !ok || loop {
+			t.Fatalf("allow-all 必须放行端口 %d（非环回）", port)
+		}
+	}
+	// 非 allow-all 模式保留白名单语义：8080 无白名单仍拒绝。
+	if ok, _, _ := CheckConnectPort("198.51.100.7", 8080, nil, false); ok {
+		t.Fatal("非 all 模式下未列名端口必须拒绝")
+	}
+	// 端口越界（理论上 CONNECT 不会出现）即使 allow-all 也不放行，落到默认拒绝。
+	if ok, _, _ := CheckConnectPort("198.51.100.7", 0, nil, true); ok {
+		t.Fatal("端口 0 不属于 1-65535，allow-all 也不得放行")
+	}
+	// 环回在两种模式下都走豁免通道并标记 loopback。
+	if ok, loop, _ := CheckConnectPort("127.0.0.1", 1234, nil, true); !ok || !loop {
+		t.Fatal("环回豁免与 allow-all 是独立通道，须仍标记 loopback")
 	}
 }

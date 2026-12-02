@@ -68,12 +68,18 @@ var coreSchemaPresenceSQL = buildSchemaPresenceSQL(schemaProbeTables)
 // buildSchemaPresenceSQL 把表名清单拼成一条 VALUES 查询（表名是常量，
 // 不是用户输入；仍然做引号转义，免得将来有人改了清单把 SQL 拼坏）。
 func buildSchemaPresenceSQL(tables []string) string {
-	quoted := make([]string, 0, len(tables))
+	// One row PER table: `VALUES ('a'),('b'), …`. The previous shape
+	// `VALUES ('a','b', …)` built a single row of N columns, but
+	// `AS core(name)` only names column 1 — so core.name was always the first
+	// table and the probe could never count past 1 of N, defeating the
+	// half-schema guard. Table names are compile-time constants, not user input;
+	// single quotes are still doubled in case the list ever gains an odd name.
+	rows := make([]string, 0, len(tables))
 	for _, t := range tables {
-		quoted = append(quoted, "'"+strings.ReplaceAll(t, "'", "''")+"'")
+		rows = append(rows, "('"+strings.ReplaceAll(t, "'", "''")+"')")
 	}
-	return `SELECT count(*) FROM (VALUES (` + strings.Join(quoted, ", ") +
-		`)) AS core(name) WHERE to_regclass('public.' || core.name) IS NOT NULL`
+	return `SELECT count(*) FROM (VALUES ` + strings.Join(rows, ", ") +
+		`) AS core(name) WHERE to_regclass('public.' || core.name) IS NOT NULL`
 }
 
 // canCreateInPublicSQL 判定当前连接角色能否在 public schema 里建对象。

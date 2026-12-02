@@ -18,13 +18,23 @@ import (
 
 // LoopGuardRunner 是 loopguard 的 HookRunner 包装。
 type LoopGuardRunner struct {
-	Inner harness.HookRunner
-	Guard *LoopGuard
+	Inner  harness.HookRunner
+	Guard  *LoopGuard
+	cancel context.CancelCauseFunc // 可选：硬上限触发时终止本 run（引擎注入）。
 }
 
-// NewLoopGuardRunner 组装（guard 为 nil 时不拦截，纯透传——防御性）。
+// NewLoopGuardRunner 组装（guard 为 nil 时不拦截，纯透传——防御性）。未注入
+// cancel 时硬上限只回拦截消息（与旧行为兼容）；生产路径由引擎经 WithRunCancel
+// 注入 work context 的具名取消函数，使硬上限真正终止 run。
 func NewLoopGuardRunner(inner harness.HookRunner, guard *LoopGuard) *LoopGuardRunner {
 	return &LoopGuardRunner{Inner: inner, Guard: guard}
+}
+
+// WithRunCancel 注入本 run 的具名取消函数，返回 r 便于链式装配。LoopGuard 硬上限
+// 触发时用 AbortLoopGuardTerminal 取消它，引擎据该原因把意图落为 blocked。
+func (r *LoopGuardRunner) WithRunCancel(cancel context.CancelCauseFunc) *LoopGuardRunner {
+	r.cancel = cancel
+	return r
 }
 
 // PreToolUse 先过 loopguard，未拦再进内层。
@@ -32,6 +42,11 @@ func (r *LoopGuardRunner) PreToolUse(ctx context.Context, name string, input []b
 	if r.Guard != nil {
 		v := r.Guard.Observe(name, input)
 		if v.Block {
+			if v.Terminal && r.cancel != nil {
+				// 具名取消 work context：harness 在下一个回合边界以
+				// ReasonAbortedTools 收束，引擎据 AbortLoopGuardTerminal 落 blocked。
+				r.cancel(AbortLoopGuardTerminal)
+			}
 			return true, v.Message, nil
 		}
 	}

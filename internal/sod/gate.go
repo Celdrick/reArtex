@@ -228,7 +228,7 @@ func (g *Gate) Evaluate(ctx context.Context, in GateInput) GateOutput {
 	}
 
 	// ② tool health —— 工具熔断。
-	state, err := deps.toolCircuitState(in.ToolName)
+	state, err := deps.toolCircuitState(circuitToolKey(in.TaskID, in.ToolName))
 	if err != nil {
 		out.Verdict = sodpolicy.VerdictDeny
 		out.ReasonCode = sodpolicy.ReasonToolHealthUnavailable

@@ -29,12 +29,18 @@ const (
 	// LoopGuardEscalateAfter 是累计硬拦达到该数后，拒绝消息升级为收尾指引
 	// （模型连续撞墙说明本轮策略整体失效，该收尾输出结论而不是继续撞）。
 	LoopGuardEscalateAfter = 4
+	// LoopGuardTerminalAfter 是累计硬拦的硬上限：达到后不再只回拦截消息（模型
+	// 可能无视提示无限撞墙——task-13 现场 10,659 次非终态拦截），而是终止整个
+	// run，由引擎把意图落为 blocked。8 次拦截意味着 3× 软换路 + 升级指引均失效，
+	// 是空转的确定性信号；终态止损，避免预算与目标日志被无限空转耗尽。
+	LoopGuardTerminalAfter = 8
 )
 
 // LoopVerdict 是守卫的判定。
 type LoopVerdict struct {
-	Block   bool
-	Message string
+	Block    bool
+	Terminal bool // Terminal=true：硬上限触发，宿主应终止本 run（意图转 blocked）。
+	Message  string
 }
 
 // LoopGuard 是一次 run 的重复调用守卫（per-run 状态；内部锁防御性——hooks
@@ -61,6 +67,13 @@ func (g *LoopGuard) Observe(tool string, input []byte) LoopVerdict {
 		return LoopVerdict{Block: false}
 	}
 	g.blocked++
+	// 硬上限：累计拦截到顶即终态。返回 Terminal，由 runner 取消本 run 的 context
+	// （具名原因 AbortLoopGuardTerminal），引擎据此把意图落为 blocked，而不是无限
+	// 回拦截消息。仍带 Block=true，使本次调用本身也不会下发执行。
+	if g.blocked >= LoopGuardTerminalAfter {
+		return LoopVerdict{Block: true, Terminal: true, Message: fmt.Sprintf(
+			"[loopguard] 相同调用已被拦 %d 次、达到空转硬上限，终止本次运行（意图转 blocked，需人工介入或换路径后重跑）。", g.blocked)}
+	}
 	if g.blocked >= LoopGuardEscalateAfter {
 		return LoopVerdict{Block: true, Message: fmt.Sprintf(
 			"[loopguard] 该调用已第 %d 次重复执行且已被拦 %d 次——本轮策略整体失效，请停止重试，直接输出已取得的结论收尾。", n, g.blocked)}

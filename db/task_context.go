@@ -10,6 +10,11 @@ import (
 
 const IntentBlockedLLMQuota = "llm_quota_exhausted"
 
+// IntentBlockedLoopGuard marks an intent terminated by the per-run LoopGuard
+// hard cap (repeated identical-call spinning). It stays blocked for human
+// triage / rerun and is never auto-reclaimed like an exhausted intent.
+const IntentBlockedLoopGuard = "loopguard_terminal"
+
 // TaskLLMProfile is one ordered entry in a task's explicit failover chain.
 type TaskLLMProfile struct {
 	ProfileID   int64      `json:"profile_id"`

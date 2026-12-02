@@ -154,7 +154,7 @@ func runBashManaged(ctx context.Context, tc *ToolContext, command string, timeou
 		if t != nil {
 			tc.Tasks.Forget(t.ID)
 		}
-		return Errorf("Error: " + err.Error()), nil
+		return Errorf("Error: " + fmt.Sprintf("%s%v]", BashSpawnMarker, err)), nil
 	}
 	if finished {
 		info, _ := tc.Tasks.Get(t.ID)
@@ -163,7 +163,7 @@ func runBashManaged(ctx context.Context, tc *ToolContext, command string, timeou
 			if strings.TrimSpace(output) == "" {
 				output = "(no output)"
 			}
-			return Errorf(fmt.Sprintf("%s\n\n[exit code %d]", Capture(tc, output), info.ExitCode)), nil
+			return Errorf(fmt.Sprintf("%s\n\n%s%d]", Capture(tc, output), BashExitMarker, info.ExitCode)), nil
 		}
 		if strings.TrimSpace(output) == "" {
 			output = "(command produced no output)"
@@ -181,7 +181,7 @@ func runBashManaged(ctx context.Context, tc *ToolContext, command string, timeou
 	out, _ := tc.Tasks.Output(t.ID, 0)
 	tc.Tasks.Kill(t.ID)
 	tc.Tasks.Forget(t.ID)
-	return Errorf(Capture(tc, out) + fmt.Sprintf("\n\n[command timed out after %s]", timeout)), nil
+	return Errorf(Capture(tc, out) + fmt.Sprintf("\n\n%s%s]", BashTimeoutMarker, timeout)), nil
 }
 
 // runBashSync is the original blocking implementation, used when no task manager
@@ -210,7 +210,7 @@ func runBashSync(ctx context.Context, tc *ToolContext, command string, timeout t
 
 	out := Capture(tc, buf.String())
 	if cctx.Err() == context.DeadlineExceeded {
-		return Errorf(out + fmt.Sprintf("\n\n[command timed out after %s]", timeout)), nil
+		return Errorf(out + fmt.Sprintf("\n\n%s%s]", BashTimeoutMarker, timeout)), nil
 	}
 	if err != nil {
 		var ee *exec.ExitError
@@ -218,9 +218,9 @@ func runBashSync(ctx context.Context, tc *ToolContext, command string, timeout t
 			if out == "" {
 				out = "(no output)"
 			}
-			return Errorf(fmt.Sprintf("%s\n\n[exit code %d]", out, ee.ExitCode())), nil
+			return Errorf(fmt.Sprintf("%s\n\n%s%d]", out, BashExitMarker, ee.ExitCode())), nil
 		}
-		return Errorf(fmt.Sprintf("%s\n\n[failed to run: %v]", out, err)), nil
+		return Errorf(fmt.Sprintf("%s\n\n%s%v]", out, BashSpawnMarker, err)), nil
 	}
 	if strings.TrimSpace(out) == "" {
 		out = "(command produced no output)"

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"net"
 	"strings"
 
 	"github.com/Autumn-27/artex/internal/scopepolicy"
@@ -323,25 +322,57 @@ WHERE lower(COALESCE(domain,'')) = $1
 // 为什么每一步都要：target_hint 是模型从原始动作里抽出来的自由文本，它可能是
 // "https://API.Example.com:8443/path?x=1"，也可能是 "api.example.com."。
 // 不归一化就会把同一个目标判成两个 —— 而其中一个可能落在范围外。
+//
+// hotfix6 修正（同 IP 误拒根因）：真实 target_hint 常把【连接权威】和散文混在
+// 一串里，例如：
+//
+//	"218.95.2.161:9091 (Host header: *.71dj.com)"
+//	"218.95.2.161 (ports: 80,443,3306,...)"
+//	"218.95.2.161:80/443/8080/8888"
+//
+// 旧实现把整串交给 net.SplitHostPort：端口段后面只要还跟着空白 / 括号 / 端口清单，
+// SplitHostPort 就报 "too many colons" 之类的错，错误被静默吞掉，整串原样进入
+// 范围匹配 ⇒ 连在范围内的连接 IP 都失配，被误判 out_of_scope（生产 task-13 实锤
+// 91 条同 IP 误拒）。现在先截出【前导连接权威】（首个空白 / 左括号 / 路径 / 查询 /
+// 片段之前的 host[:port] 段），端口段取第一个冒号前的 host（主机名与 IPv4 都不含
+// 冒号，第一个冒号必起端口段，端口清单 / 杂项随之丢弃）。
+//
+// 安全口径：括号里的 "Host header: <vhost>" 是虚拟主机散文，**不是连接目标**——
+// 它在截断阶段就被切掉，绝不解析成范围目标（vhost 不会因此被加白）；范围仍只按
+// 实际连接的 IP/主机裁决。截不出可信权威时返回的字符串同样匹配不到任何范围行，
+// 维持 fail-closed。
 func normalizeScopeHost(raw string) string {
 	host := strings.TrimSpace(strings.ToLower(raw))
 	if host == "" {
 		return ""
 	}
+	// 去协议头：scheme://authority...
 	if i := strings.Index(host, "://"); i >= 0 {
 		host = host[i+3:]
 	}
+	// 截出前导连接权威：第一个空白 / 左括号 / 路径 / 查询 / 片段之前的段。
+	// 其后的一切（端口清单、"(Host header: ...)"、路径、查询）都是散文。
+	if i := strings.IndexAny(host, " \t\r\n(/?#"); i >= 0 {
+		host = host[:i]
+	}
+	// 去用户信息：user@host（在权威段内取最后一个 '@' 之后）。
 	if i := strings.LastIndex(host, "@"); i >= 0 {
 		host = host[i+1:]
 	}
-	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+	if host == "" {
+		return ""
+	}
+	// IPv6 方括号：[::1] 或 [::1]:80 —— 方括号包的是地址段，端口忽略。
+	if strings.HasPrefix(host, "[") {
+		if j := strings.Index(host, "]"); j >= 0 {
+			host = host[1:j]
+		}
+		return strings.TrimSuffix(host, ".")
+	}
+	// 端口段：主机名 / IPv4 不含冒号，第一个冒号起即为端口（或端口清单 / 杂项），
+	// 取冒号前的 host 即可 —— 不再依赖 net.SplitHostPort，端口后有杂项也不会失配。
+	if i := strings.Index(host, ":"); i >= 0 {
 		host = host[:i]
 	}
-	// 先拆端口再拆方括号：IPv6 的 [::1]:80 里方括号包的是地址段。
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	host = strings.TrimPrefix(host, "[")
-	host = strings.TrimSuffix(host, "]")
 	return strings.TrimSuffix(host, ".")
 }

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -95,6 +96,106 @@ func TestLoopGuardRunnerBlocksBeforeInner(t *testing.T) {
 	block, msg, _ := r.PreToolUse(t.Context(), "Bash", []byte(`{"command":"loop"}`))
 	if !block || !strings.Contains(msg, "loopguard") {
 		t.Fatalf("阈值达到后应拦且消息来自 loopguard: %v %q", block, msg)
+	}
+}
+
+// TestLoopGuardTerminalAfterHardCap 钉死硬上限语义：累计拦截在
+// LoopGuardTerminalAfter(8) 之前不终态；达到第 8 次拦截时返回 Terminal=true，
+// 且 Block 仍为 true（本次调用本身也不下发）。
+func TestLoopGuardTerminalAfterHardCap(t *testing.T) {
+	g := NewLoopGuard()
+	in := []byte(`{"command":"spin"}`)
+	var v LoopVerdict
+	// 前两次放行（不计拦截），随后每次相同调用都被拦。跑到硬上限。
+	for range LoopGuardTerminalAfter + LoopGuardBlockThreshold - 1 {
+		v = g.Observe("Bash", in)
+	}
+	if !v.Block || !v.Terminal {
+		t.Fatalf("达到硬上限应同时 Block+Terminal: block=%v terminal=%v", v.Block, v.Terminal)
+	}
+	if !strings.Contains(v.Message, "blocked") {
+		t.Fatalf("终态消息应说明意图转 blocked: %q", v.Message)
+	}
+	// 再观察一次：保持终态（不会退回普通拦截）。
+	v2 := g.Observe("Bash", in)
+	if !v2.Terminal {
+		t.Fatal("越过硬上限后应持续终态")
+	}
+}
+
+// TestLoopGuardNotTerminalBeforeCap 确认硬上限-1 次拦截仍只是普通升级拦截，
+// 不提前终态（避免一次正常撞墙就误杀整个 run）。
+func TestLoopGuardNotTerminalBeforeCap(t *testing.T) {
+	g := NewLoopGuard()
+	in := []byte(`{"command":"spin"}`)
+	var v LoopVerdict
+	for range LoopGuardTerminalAfter + LoopGuardBlockThreshold - 2 {
+		v = g.Observe("Bash", in)
+	}
+	if !v.Block {
+		t.Fatal("硬上限-1 次仍应处于拦截态")
+	}
+	if v.Terminal {
+		t.Fatal("硬上限-1 次不应终态")
+	}
+}
+
+// TestLoopGuardRunnerTerminalCancelsRun 验证注入了 run cancel 的 runner 在终态
+// 时用具名原因 AbortLoopGuardTerminal 取消 work context，同时仍返回 block=true。
+func TestLoopGuardRunnerTerminalCancelsRun(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	inner := &stubHookRunner{}
+	r := NewLoopGuardRunner(inner, NewLoopGuard()).WithRunCancel(cancel)
+	in := []byte(`{"command":"spin"}`)
+	var block bool
+	for range LoopGuardTerminalAfter + LoopGuardBlockThreshold - 1 {
+		block, _, _ = r.PreToolUse(ctx, "Bash", in)
+	}
+	if !block {
+		t.Fatal("终态当次仍应拦截")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("终态应已取消 work context")
+	}
+	if !errors.Is(context.Cause(ctx), AbortLoopGuardTerminal) {
+		t.Fatalf("取消原因应为 AbortLoopGuardTerminal，实际 %v", context.Cause(ctx))
+	}
+	// 前两次未达拦截阈值，会透传内层；进入拦截/终态后不再下发。
+	if inner.calls != LoopGuardBlockThreshold-1 {
+		t.Fatalf("仅自由放行的 %d 次可下发内层，实际 inner calls=%d", LoopGuardBlockThreshold-1, inner.calls)
+	}
+}
+
+// TestLoopGuardRunnerWithoutCancelStaysBlockOnly 保持向后兼容：未注入 cancel 时
+// 硬上限只回拦截消息，不 panic、不取消任何 context（旧装配/单测行为）。
+func TestLoopGuardRunnerWithoutCancelStaysBlockOnly(t *testing.T) {
+	inner := &stubHookRunner{}
+	r := NewLoopGuardRunner(inner, NewLoopGuard()) // 无 WithRunCancel
+	in := []byte(`{"command":"spin"}`)
+	var block bool
+	for range LoopGuardTerminalAfter + LoopGuardBlockThreshold - 1 {
+		block, _, _ = r.PreToolUse(t.Context(), "Bash", in)
+	}
+	if !block {
+		t.Fatal("无 cancel 也应保持硬拦截")
+	}
+}
+
+// TestLoopGuardFreshInstanceResetsCounters 确认每个 run 新建的 guard 计数器归零，
+// 上一个 run 的空转不连累新 run（NewLoopGuard 每意图一次）。
+func TestLoopGuardFreshInstanceResetsCounters(t *testing.T) {
+	first := NewLoopGuard()
+	in := []byte(`{"command":"spin"}`)
+	for range LoopGuardTerminalAfter + LoopGuardBlockThreshold - 1 {
+		first.Observe("Bash", in)
+	}
+	if v := first.Observe("Bash", in); !v.Terminal {
+		t.Fatal("前置 guard 应已终态")
+	}
+	fresh := NewLoopGuard()
+	v := fresh.Observe("Bash", in)
+	if v.Block || v.Terminal {
+		t.Fatalf("新建 guard 必须清零: block=%v terminal=%v", v.Block, v.Terminal)
 	}
 }
 

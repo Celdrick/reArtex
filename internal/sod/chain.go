@@ -625,6 +625,9 @@ func (c *Chain) PreToolUse(ctx context.Context, name string, input []byte) (bool
 	// 触发 escalation）。
 	effName := deferredInnerName(name, payload)
 	taskInternal := TaskInternalWrite(effName)
+	// hotfix6：实现上不出网、无外部连接目标的本地/元工具（shell 会话本地操作、
+	// 后台任务/意图生命周期、记忆账本）——只跳 LLM 规整，闸门五道检查与留痕照跑。
+	noEgress := NoEgressLocalTool(effName)
 	fastPath, fastHit := DeterministicFastPath(name, payload)
 	desktopHost := db.IsDesktopToolName(effName)
 	hostTargets, htErr := c.desktopHostTargets(call.taskID)
@@ -644,7 +647,7 @@ func (c *Chain) PreToolUse(ctx context.Context, name string, input []byte) (bool
 	if fastHit && !taskInternal && !taskLocal {
 		normalized, cacheHit = fastPath, false
 	}
-	if !taskInternal && !taskLocal && !fastHit && !desktopLocal {
+	if !taskInternal && !taskLocal && !fastHit && !desktopLocal && !noEgress {
 		normalized, cacheHit, patternHit, err = c.normalize(ctx, call)
 		if err != nil {
 			if errors.Is(err, ErrNormalizerUnavailable) {
@@ -715,6 +718,12 @@ func (c *Chain) PreToolUse(ctx context.Context, name string, input []byte) (bool
 		// 缓存复用 + 本缺陷 ⇒ 干净的单 curl 被拒）。这里跳过 scope、其余检查
 		// 照跑；理由如实进审计。
 		scopePass = "compound_evaluated"
+	} else if noEgress {
+		// hotfix6：实现上不出网、无外部连接目标的本地/元工具（shell 会话本地
+		// 操作、后台任务/意图生命周期、记忆账本）——没有 host 可判范围，scope 按
+		// 构造通过（pass(no_egress_local)）；熔断/额度/tier2/anomaly 四道检查照跑。
+		// 真正出网的 shell_open/shell_send/Bash/WebFetch 不在此列，照旧判范围。
+		scopePass = "no_egress_local"
 	} else if call.toolName == "Bash" && normalized.StructuredIntent.TargetHint == "" &&
 		!networkIndicatorRe.Match(call.payload) {
 		// 单意图 Bash：无目标线索且载荷无网络指示符 ⇒ 纯本地命令（无法出网），
@@ -750,12 +759,14 @@ func (c *Chain) PreToolUse(ctx context.Context, name string, input []byte) (bool
 	// §4 不变式 4：所有放行旁路带独立审计标记。任务内结构化写跳过了 LLM 规整
 	// —— 这件事必须能从审计里单独回放出来，而不是混在「全部通过」里。
 	markers := map[string]string{}
-	if taskInternal || taskLocal || desktopLocal {
+	if taskInternal || taskLocal || desktopLocal || noEgress {
 		markers["bypassed_normalizer"] = "true"
-		if taskLocal {
+		switch {
+		case noEgress:
+			markers["bypass_reason"] = "no_egress_local"
+		case taskLocal:
 			markers["bypass_reason"] = "local_task_dir"
-		}
-		if desktopLocal {
+		case desktopLocal:
 			markers["bypass_reason"] = "host_local_action"
 		}
 	}
@@ -861,7 +872,13 @@ func (c *Chain) PostToolUse(ctx context.Context, name string, input, result []by
 			// 仍转发给 inner，凭证面与后续观测不丢；真实内部失败照常计数。
 		} else {
 			c.noteCredentialOutcome(name, result, isErr)
-			if err := c.deps.DB.RecordToolCallOutcome(name, isErr); err != nil {
+			// hotfix6：只有【工具基建失败】才喂工具健康熔断。命令确实跑起来了、
+			// 只是退出码非零（或目标拒绝连接）是渗透数据而非工具故障——旧逻辑把
+			// 这种 isErr 一律计数，一个噪声目标（task-13 现场 curl 反复 exit 56）
+			// 就能把熔断烧穿。非基建失败按「工具健康」处理：成功路径会清零计数。
+			breakerFailure := isErr && actool.IsToolInfrastructureFailure(name, result, isErr)
+			key := circuitToolKey(currentRunContext(ctx).TaskID, name)
+			if err := c.deps.DB.RecordToolCallOutcome(key, breakerFailure); err != nil {
 				log.Printf("[sod] 记录工具调用结果失败: tool=%s err=%v", name, err)
 			}
 		}
@@ -945,7 +962,13 @@ func (c *Chain) normalize(ctx context.Context, call chainCall) (NormalizerResult
 	}
 	normalizeStarted := time.Now()
 	normalized, err := doNormalize()
-	if errors.Is(err, ErrNormalizerMalformed) {
+	// 有界重试：只对【瞬时】形状（unavailable 超时/上游抖动，或空响应
+	// ErrNormalizerEmpty）额外重试 NormalizerTransientRetries 次。硬形状
+	// malformed（调错工具 / 坏 JSON / 缺字段）首轮即终态——重试同一个坏输出
+	// 不会变好，只会加倍延迟与上游压力。任何失败最终都在下方 err 分支
+	// fail-closed 拒绝，绝不静默放行。
+	for attempt := 0; attempt < sodpolicy.NormalizerTransientRetries &&
+		(errors.Is(err, ErrNormalizerUnavailable) || errors.Is(err, ErrNormalizerEmpty)); attempt++ {
 		normalized, err = doNormalize()
 	}
 	if err != nil {
@@ -1210,6 +1233,59 @@ var taskInternalWriteTools = map[string]bool{
 
 // TaskInternalWrite 报告该工具是否为任务内结构化写（跳过规整、scope 按构造通过）。
 func TaskInternalWrite(name string) bool { return taskInternalWriteTools[name] }
+
+// noEgressLocalTools 是【实现上不可能出网、也没有外部连接目标】的本地/元工具
+// （hotfix6，task-13 88 条 no-target out_of_scope 误拒根因）。它们与
+// taskInternalWriteTools 同族但写目标不是任务图：
+//
+//   - 持久 PTY 会话的本地操作：shell_list（列会话）/ shell_read（读 PTY 缓冲，
+//     只读）/ shell_close（结束本地 PTY）——都不发起任何网络连接；真正出网的
+//     是 shell_open（spawn 可带 ssh/connect 命令）与 shell_send（向会话喂命令），
+//     这两者【不在】表里，照旧规整过闸。
+//   - 平台内生命周期/账本动作：TaskStop（结束本机后台任务）、kill_work /
+//     steer_work（对本任务内意图的停止/纠偏）、record_memory（写任务记忆账本）。
+//
+// 身份判定而非载荷判定：这些工具的实现本身不开 socket，载荷文本里出现主机名/URL
+// 只是被记录的数据（与 record_fact 同口径），不构成出网 ⇒ 不套 networkIndicator
+// 反向守卫（否则记忆正文里写个目标地址又会被拖去烧规整器）。
+//
+// ⚠️ 与 taskInternalWriteTools 同一红线：跳过的只是 LLM 规整，闸门五道检查
+// （含工具熔断/额度/tier2/anomaly）与决策留痕照跑，scope 以 pass(no_egress_local)
+// 按构造通过，审计带 bypassed_normalizer + bypass_reason=no_egress_local 标记。
+// 安全钉子 TestSoDChainCoversNormaShellTools 要求 shell_* 始终受管——它们绝不进
+// sodpolicy.NotGatedTools，只是在链内跳过规整。
+var noEgressLocalTools = map[string]bool{
+	"shell_list":    true,
+	"shell_read":    true,
+	"shell_close":   true,
+	"TaskStop":      true,
+	"kill_work":     true,
+	"steer_work":    true,
+	"record_memory": true,
+}
+
+// NoEgressLocalTool 报告该工具是否为实现上不出网、无外部连接目标的本地/元工具
+// （跳过 LLM 规整、闸门照跑）。按【解包后的内层名】查询，使 ExecuteExtraTool
+// 转发这些工具时同样命中。
+func NoEgressLocalTool(name string) bool { return noEgressLocalTools[name] }
+
+// circuitToolKey 把工具健康熔断键按任务隔离（hotfix6，task-13 全局误拒根因）。
+//
+// 旧实现 sod_tool_circuit.tool_key 只含工具名 ⇒ 熔断是【全局】的：一个任务把
+// 某工具烧到开路，所有任务的同名工具都被拒（生产实锤——单任务的 Bash/WebFetch/
+// message_group 开路波及全局，task-13 的 1651 条拒绝里 61.8% 是 tool_circuit_open）。
+// 现在键里编入 task_id：同一工具在不同任务各自计数、互不投毒。task_id<=0
+// （无任务上下文的平台调用）回退到全局 "g:" 命名空间——这类调用本就 fail-closed，
+// 保留跨任务的统一健康视图。
+//
+// 仅在链/闸门边界改名，DB 层与管理 API 对键透明（tool_key 仍是无界 TEXT，无需
+// 迁移）；gateDeps 的六方法集合因此保持不变。
+func circuitToolKey(taskID int64, toolName string) string {
+	if taskID <= 0 {
+		return "g:" + toolName
+	}
+	return "t" + strconv.FormatInt(taskID, 10) + ":" + toolName
+}
 
 // localPathTokenRe 抽取载荷里的绝对路径 token。前界排除 [A-Za-z0-9+:._\-/]：
 // 'http://host/x' 的 '/' 前是 ':' 或 '/' ⇒ 不算路径；'-o /tmp/x' 的 '/' 前是

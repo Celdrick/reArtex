@@ -230,7 +230,7 @@ func NewShellSend() CoreTool {
 			return Errorf("没有可发送的输入(text/submit/keys/hex/paste 至少给一个)"), nil
 		}
 		if _, err := s.ptmx.Write(payload); err != nil {
-			return Errorf("写入失败: " + err.Error()), nil
+			return Errorf(ShellWriteMarker + ": " + err.Error()), nil
 		}
 		wait := a.Wait == nil || *a.Wait
 		if !wait {
